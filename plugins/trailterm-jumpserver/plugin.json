@@ -1,0 +1,17 @@
+{
+  "id": "trailterm-jumpserver",
+  "name": "TrailTerm JumpServer",
+  "version": "0.1.0",
+  "description": "Ultra-lightweight JumpServer bastion plugin over HTTPS/WSS (443): AccessKey DPAPI vault, asset search, Connection Token one-click connect, and multi-tab xterm terminal.",
+  "entry": {
+    "windows": "trailterm-jumpserver.exe"
+  },
+  "entryArgs": [],
+  "mount": "terminal_context_menu",
+  "menuLabel": {
+    "zh": "打开 JumpServer 堡垒机面板",
+    "en": "Open JumpServer Bastion Panel"
+  },
+  "permissions": ["network", "terminal.inject"],
+  "workspaceAccess": "none"
+}

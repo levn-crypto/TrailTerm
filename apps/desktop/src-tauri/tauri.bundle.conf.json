@@ -1,0 +1,27 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "TrailTerm",
+    "license": "MIT",
+    "resources": {
+      "../../../reports/desktop-licenses/MPL-SOURCES.zip": "MPL-SOURCES.zip",
+      "../../../reports/desktop-licenses/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "../../../LICENSE": "LICENSE.txt",
+      "../../../plugins/shared/xterm-LICENSE.txt": "licenses/xterm-LICENSE.txt",
+      "../../../plugins/shared/addon-fit-LICENSE.txt": "licenses/addon-fit-LICENSE.txt"
+    },
+    "shortDescription": "TrailTerm local-first semantic desktop workspace for coding agents",
+    "externalBin": ["binaries/ae-proxy"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    }
+  }
+}

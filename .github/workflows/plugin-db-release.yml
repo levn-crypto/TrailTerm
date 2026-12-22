@@ -1,0 +1,83 @@
+name: Package trailterm-db locally on runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-check:
+    name: Build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: trailterm-db-windows-x64.zip
+            bin: target/release/trailterm-db.exe
+            is_win: true
+          - os: macos-latest
+            asset: trailterm-db-macos-arm64.zip
+            bin: target/release/trailterm-db
+            is_win: false
+          - os: ubuntu-latest
+            asset: trailterm-db-linux-x64.zip
+            bin: target/release/trailterm-db
+            is_win: false
+
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install locked Rust toolchain (1.95.0)
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+
+      - name: Test and build trailterm-db (release, locked)
+        shell: bash
+        run: |
+          cargo test -p trailterm-db --locked
+          cargo build -p trailterm-db --release --locked
+
+      - name: Collect third-party notices from locked dependencies
+        shell: bash
+        run: ${{ matrix.is_win && 'python' || 'python3' }} scripts/third_party.py trailterm-db dist-release
+
+      - name: Package zip and compute SHA-256 (Windows)
+        if: matrix.is_win
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $zip = "dist-release/${{ matrix.asset }}"
+          Compress-Archive -Path "LICENSE", "dist-release/THIRD-PARTY-NOTICES.txt", "plugins/trailterm-db/plugin.json", "${{ matrix.bin }}" -DestinationPath $zip -CompressionLevel Optimal
+          $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  ${{ matrix.asset }}" | Out-File -Encoding ascii "dist-release/${{ matrix.asset }}.sha256"
+          Write-Host "SHA256 (${{ matrix.asset }}): $sha"
+
+      - name: Package zip and compute SHA-256 (Unix)
+        if: ${{ !matrix.is_win }}
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp LICENSE plugins/trailterm-db/plugin.json "${{ matrix.bin }}" dist-release/
+          chmod +x "dist-release/$(basename '${{ matrix.bin }}')"
+          (cd dist-release && zip -9 "${{ matrix.asset }}" LICENSE THIRD-PARTY-NOTICES.txt plugin.json "$(basename '${{ matrix.bin }}')")
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist-release && sha256sum "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          else
+            (cd dist-release && shasum -a 256 "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          fi
+
+      - name: Check ZIP without creating or uploading a release
+        shell: bash
+        run: |
+          ${{ matrix.is_win && 'python' || 'python3' }} -B scripts/plugin_release.py trailterm-db "${{ matrix.asset }}"

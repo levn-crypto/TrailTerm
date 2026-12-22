@@ -1,0 +1,53 @@
+# TrailTerm
+
+[简体中文](README.zh-CN.md) · [Build](#build-on-windows) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
+
+Use your coding agent in the same workspace where you inspect database schemas, review Git changes and prepare handoffs. TrailTerm runs your own CLI in a terminal. You can also review local changes without an agent or API key.
+
+**Windows x64 · source preview.** No public installer or default plugin registry yet. macOS and Linux desktop builds are unverified.
+
+[Known limits and workarounds](KNOWN_LIMITATIONS.md) · [Contribute](CONTRIBUTING.md) · [Private reporting options](SECURITY.md)
+
+## Build on Windows
+
+Start in the repository root in PowerShell. Install Git, PowerShell 7, Node.js 22.14 with npm, rustup with Rust 1.95.0 (MSVC), Visual Studio C++ Build Tools with Windows SDK, and WebView2 Runtime. The first build downloads dependencies. Run one command at a time and stop on errors.
+
+```powershell
+cargo fetch --locked
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+cargo build --locked --release -p ae-proxy
+cargo build --locked --release -p agent-editor-desktop --features tauri/custom-protocol
+.\target\release\ae-proxy.exe --health
+.\target\release\TrailTerm.exe
+```
+
+Expect an `ae-proxy` health response with `ok` set to true. Keep both executables together. If a rebuild fails with access denied, close the instance using that output directory.
+
+## Try a change in five minutes
+
+After building, run this in a second PowerShell window. It creates a disposable Git repository and prints its path.
+
+```powershell
+$demo = Join-Path $env:TEMP ("trailterm-" + [guid]::NewGuid())
+git init -q $demo
+Set-Content (Join-Path $demo "price.py") "rate = 1"
+git -C $demo add price.py
+git -C $demo -c user.name=Demo -c user.email=demo@example.invalid commit -qm baseline
+Set-Content (Join-Path $demo "price.py") "rate = 2"
+$demo
+```
+
+Choose **Open project**, paste the printed path and open the directory. In **Git → Changes**, select `price.py`. You should see `rate = 1` replaced by `rate = 2`. If stale, use **Refresh Diff / Events**. Compare with `git -C $demo diff` in the shell where you created the demo. No remote or account is required for this exercise.
+
+You can stop here. This exercise uses local Git. Leave AI settings blank and skip CLI sign-in, plugins and MCP. The temporary repository remains in your temp directory.
+
+## Connect your tools
+
+- **Agent** — Open a terminal in the project, check the working directory and run an installed CLI such as `codex` or `claude`. Sign-in and billing belong to that CLI. See [CLI coverage and fallbacks](CONTRIBUTING.md#cli-coverage).
+- **Database** — With Python installed, run `.\plugins\trailterm-db\package.ps1` from the root after fetching dependencies. Import `plugins/trailterm-db/dist/trailterm-db-windows-x64.zip` in the plugin manager, then right-click a terminal to open the enabled plugin. Use a disposable database and verify the target before sending schema text. [DB](plugins/trailterm-db/README.md) · [SSH](plugins/trailterm-ssh/README.md) · [JumpServer](plugins/trailterm-jumpserver/README.md)
+- **Review** — In a terminal with a bound message history, open the message directory and choose **Review changes → Mark start now**. Make a change, then **Compare now → Generate handoff summary**. Check the diff before sharing. Other processes can change the same files. Without history, use Git as above.
+
+Read [where data goes](SECURITY.md) before enabling AI features or installing native plugins. See [contributing and controlled pytest](CONTRIBUTING.md), [changes](CHANGELOG.md) and [distribution notices](third-party/README.md).
+
+[MIT](LICENSE) covers original application, official plugin and template code. Third-party components retain their licenses, including [xterm.js](plugins/shared/xterm-LICENSE.txt) and [addon-fit](plugins/shared/addon-fit-LICENSE.txt).

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>TrailTerm</title>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#183965"/>
+      <stop offset="1" stop-color="#08142C"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#21D3B1"/>
+      <stop offset="1" stop-color="#86FFC0"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#night)"/>
+  <path d="M128 148 230 240 128 332" fill="none" stroke="#F5FAFF"
+        stroke-width="51" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M230 356H286Q306 356 306 336V258Q306 238 326 238H390"
+        fill="none" stroke="url(#trail)" stroke-width="48" stroke-linecap="round"/>
+  <rect x="350" y="198" width="80" height="80" rx="18" fill="#86FFC0"/>
+</svg>

@@ -1,0 +1,19 @@
+{
+  "id": "hello-split",
+  "name": "Hello Split",
+  "version": "0.1.0",
+  "description": "Minimal TrailTerm split-pane plugin template with loopback auth and terminal.inject demo",
+  "entry": {
+    "windows": "node",
+    "macos": "node",
+    "linux": "node"
+  },
+  "entryArgs": ["server.mjs"],
+  "mount": "terminal_context_menu",
+  "menuLabel": {
+    "zh": "打开示例插件 (Hello Split)",
+    "en": "Open Hello Split"
+  },
+  "permissions": ["terminal.inject"],
+  "workspaceAccess": "none"
+}

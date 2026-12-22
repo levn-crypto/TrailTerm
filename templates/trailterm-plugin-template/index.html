@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Hello Split</title>
+  <style>
+    :root { --bg:#faf9f6; --card:#ffffff; --fg:#1d2433; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; }
+    [data-theme="dark"] { --bg:#16191f; --card:#1e222a; --fg:#e5e7eb; --muted:#9ca3af; --line:#2e3440; --accent:#60a5fa; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:16px; font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+    h2 { margin:0; font-size:14px; }
+    p { margin:0; color:var(--muted); font-size:12px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; }
+    input { flex:1; min-width:160px; padding:6px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); font:12px monospace; }
+    button { padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; font-size:12px; }
+    button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+    pre { margin:0; padding:8px 10px; border-radius:6px; background:var(--bg); border:1px solid var(--line); font:11.5px monospace; overflow:auto; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>TrailTerm Split Plugin Template</h2>
+    <p>Isolated loopback sidecar with Host verification, 256-bit token auth, and sandboxed iframe bridge.</p>
+    <div class="row">
+      <input id="snippet" value="echo 'Hello from TrailTerm Plugin'" />
+      <button class="primary" id="injectBtn">Insert to Terminal</button>
+      <button id="pingBtn">Ping Sidecar</button>
+    </div>
+    <pre id="out">Ready.</pre>
+  </div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const apiToken = params.get("token") || "";
+    const bridgeToken = hash.get("bridge") || "";
+    if (hash.get("theme")) document.documentElement.dataset.theme = hash.get("theme");
+    history.replaceState(null, "", "/");
+
+    window.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "trailterm:host-state" && ev.data.theme) {
+        document.documentElement.dataset.theme = ev.data.theme;
+      }
+    });
+    window.parent.postMessage({ type: "trailterm:ready", bridgeToken }, "*");
+
+    document.getElementById("injectBtn").addEventListener("click", () => {
+      const text = document.getElementById("snippet").value;
+      window.parent.postMessage({ type: "trailterm:terminal.inject", bridgeToken, text }, "*");
+    });
+
+    document.getElementById("pingBtn").addEventListener("click", async () => {
+      const resp = await fetch("/api/ping", { headers: { "X-TrailTerm-Token": apiToken } });
+      document.getElementById("out").textContent = JSON.stringify(await resp.json(), null, 2);
+    });
+  </script>
+</body>
+</html>

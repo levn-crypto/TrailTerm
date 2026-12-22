@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "fixture_root": "tests/fixtures/python/minimal",
+  "source_root": ".",
+  "declarations": [
+    {"id":"add","type":"Function","qualified_name":"pkg.math_ops.add","path":"pkg/math_ops.py","range":[0,48],"roles":[]},
+    {"id":"total","type":"Function","qualified_name":"pkg.service.total","path":"pkg/service.py","range":[35,82],"roles":[]},
+    {"id":"invoke","type":"Function","qualified_name":"pkg.service.invoke","path":"pkg/service.py","range":[84,139],"roles":[]},
+    {"id":"test_total","type":"Function","qualified_name":"tests.test_service.test_total","path":"tests/test_service.py","range":[31,73],"roles":["test"]}
+  ],
+  "expected_edges": [
+    {"type":"IMPORTS","source":"pkg/service.py","target":"pkg/math_ops.py","path":"pkg/service.py","range":[0,33],"assertion":"observed_static"},
+    {"type":"IMPORTS","source":"tests/test_service.py","target":"pkg/service.py","path":"tests/test_service.py","range":[0,29],"assertion":"observed_static"},
+    {"type":"CALLS","source":"total","target":"add","path":"pkg/service.py","range":[72,82],"assertion":"observed_static"},
+    {"type":"CALLS","source":"test_total","target":"total","path":"tests/test_service.py","range":[60,68],"assertion":"observed_static"},
+    {"type":"TESTS","source":"test_total","target":"total","path":"tests/test_service.py","range":[60,68],"assertion":"observed_static"}
+  ],
+  "unresolved": [
+    {"source":"invoke","relation_type":"CALLS","reason":"dynamic","path":"pkg/service.py","range":[118,139]}
+  ],
+  "forbidden_edges": [
+    {"type":"CALLS","source":"invoke","path":"pkg/service.py","range":[118,139]}
+  ],
+  "incremental_cases": [
+    {"id":"body_change","path":"pkg/math_ops.py","from":"return a + b","to":"return a + b + 1","expected":{"add_identity":"same","add_version":"changed","total_version":"same","calls_target":"current_add_version","full_incremental_equal":true}},
+    {"id":"signature_change","path":"pkg/math_ops.py","from":"def add(a: int, b: int) -> int:","to":"def add(a: int, b: int, c: int) -> int:","expected":{"add_identity":"changed","add_version":"changed","old_target_present":false,"alias_binds_to":"current_add_identity","diagnostic":{"code":"argument_count_mismatch","source":"total","target":"add","path":"pkg/service.py","range":[72,82]},"forbidden_edges":[{"type":"CALLS","source":"total","path":"pkg/service.py","range":[72,82]}],"full_incremental_equal":true}}
+  ]
+}

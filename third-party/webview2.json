@@ -1,0 +1,14 @@
+{
+  "wrapper": "webview2-com-sys-0.39.1",
+  "version": "1.0.3800.47",
+  "archive": "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db",
+  "binaries": {
+    "arm64/WebView2LoaderStatic.lib": "4a1ca4b518337c508aa0d778b220c6e59558fce21f4fd0d79a6ea944dd9d5208",
+    "x86/WebView2LoaderStatic.lib": "0513f7e61304321f2d91e1851475be07e091042aa3640597e660608f72521e6c",
+    "x64/WebView2LoaderStatic.lib": "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8"
+  },
+  "texts": {
+    "LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+    "NOTICE.txt": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+  }
+}

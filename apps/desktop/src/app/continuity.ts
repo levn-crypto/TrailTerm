@@ -1,0 +1,109 @@
+import type { TerminalFileLink } from "../bridge/pty";
+import type { GraphFilterKind } from "../features/graph/StarMapHudBars";
+import type { SearchRequest } from "../features/search/replacePreview";
+
+// Window-local only. Search terms and drafts must never enter persisted UI state.
+export class SessionMemory<T> {
+  private entries = new Map<string, T>();
+  get(key: string) { return this.entries.get(key); }
+  save(key: string, value: T) {
+    if (!key) return;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    if (this.entries.size > 16) this.entries.delete(this.entries.keys().next().value!);
+  }
+}
+
+export function reviewKey(workspace: string | undefined, branch: string, head: string | null) {
+  if (!workspace) return "";
+  return JSON.stringify([workspace, branch, !branch || branch === "HEAD" || branch.startsWith("(") ? head : null]);
+}
+
+export interface PathRename { oldPath: string; newPath: string }
+
+export function renamedPath(path: string, { oldPath, newPath }: PathRename) {
+  return path === oldPath || path.startsWith(oldPath + "/")
+    ? newPath + path.slice(oldPath.length) : path;
+}
+
+export function renamedRecent(paths: string[], change: PathRename) {
+  return [...new Set(paths.map(path => renamedPath(path, change)))];
+}
+
+export function renamedNavigation(nav: { stack: NavPoint[]; index: number }, change: PathRename) {
+  return { ...nav, stack: nav.stack.map(point => point.workspacePath ? point :
+    { ...point, path: renamedPath(point.path, change) }) };
+}
+
+export function renamedExpansion(paths: Set<string>, change: PathRename) {
+  const expanded = new Set(Array.from(paths, path => renamedPath(path, change)));
+  const parts = change.newPath.split("/");
+  for (let i = 1; i < parts.length; i++) expanded.add(parts.slice(0, i).join("/"));
+  return expanded;
+}
+
+export type SearchLocation = SearchRequest & { top: number; hit?: string };
+export type CameraPosition = { x: number; y: number; angle: number; ratio: number };
+export type NavOrigin =
+  | { page: "terminal"; sessionId: string }
+  | { page: "search"; location?: SearchLocation }
+  | { page: "git" }
+  | { page: "graph"; topology?: string; nodeId?: string; filter: GraphFilterKind; camera?: CameraPosition };
+
+export interface NavPoint {
+  path: string;
+  origin?: NavOrigin;
+  workspacePath?: string;
+  terminalSource?: TerminalFileLink;
+  position?: { anchor: number; head: number; top: number; left: number };
+  startByte?: number;
+  endByte?: number;
+  line?: number;
+  search?: boolean;
+}
+
+export function dropUnavailable(nav: { stack: NavPoint[]; index: number }, target: number) {
+  if (target < 0 || target >= nav.stack.length || target === nav.index) return nav;
+  return {
+    stack: nav.stack.filter((_, index) => index !== target),
+    index: target < nav.index ? nav.index - 1 : nav.index,
+  };
+}
+
+export function withPosition(stack: NavPoint[], index: number, position?: NavPoint["position"]) {
+  if (!position || !stack[index] || stack[index].origin) return stack;
+  const result = stack.slice();
+  result[index] = { ...stack[index], position };
+  return result;
+}
+
+export function appendPoint(stack: NavPoint[], index: number, point: NavPoint) {
+  const last = stack[index];
+  if (last && !last.origin && !point.origin && last.workspacePath === point.workspacePath &&
+      last.terminalSource?.sessionId === point.terminalSource?.sessionId &&
+      last.path === point.path && last.startByte === point.startByte &&
+      last.endByte === point.endByte && last.line === point.line && last.search === point.search) {
+    return { stack, index };
+  }
+  const next = [...stack.slice(0, index + 1), point].slice(-50);
+  return { stack: next, index: next.length - 1 };
+}
+
+export function visitSource(stack: NavPoint[], index: number, point: NavPoint, origin?: NavOrigin) {
+  if (!origin) return appendPoint(stack, index, point);
+  const previous = stack[index];
+  if (previous && !previous.origin && stack[index - 1]?.origin?.page === origin.page &&
+      previous.workspacePath === point.workspacePath && previous.path === point.path &&
+      previous.startByte === point.startByte && previous.endByte === point.endByte &&
+      previous.line === point.line && origin.page !== "terminal") {
+    const updated = stack.slice();
+    updated[index - 1] = { ...stack[index - 1], origin };
+    return { stack: updated, index };
+  }
+  const page = { path: origin.page === "git" ? point.path : "", origin };
+  if (previous?.origin?.page === origin.page) {
+    return appendPoint([...stack.slice(0, index), page], index, point);
+  }
+  const next = [...stack.slice(0, index + 1), page, point].slice(-50);
+  return { stack: next, index: next.length - 1 };
+}

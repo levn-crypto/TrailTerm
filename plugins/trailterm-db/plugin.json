@@ -1,0 +1,19 @@
+{
+  "id": "trailterm-db",
+  "name": "TrailTerm Lite DB",
+  "version": "0.1.0",
+  "description": "Ultra-lightweight database & vector DB viewer for MySQL, PostgreSQL (pgvector), SQLite, Redis, Qdrant, Milvus, and Chroma.",
+  "entry": {
+    "windows": "trailterm-db.exe",
+    "macos": "trailterm-db",
+    "linux": "trailterm-db"
+  },
+  "entryArgs": [],
+  "mount": "terminal_context_menu",
+  "menuLabel": {
+    "zh": "打开数据库面板 (Lite DB)",
+    "en": "Open Database Panel (Lite DB)"
+  },
+  "permissions": ["network", "terminal.inject"],
+  "workspaceAccess": "none"
+}

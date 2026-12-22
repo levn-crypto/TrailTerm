@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="__LOCALE__" data-theme="__THEME__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TrailTerm Lite SSH</title>
+<link rel="stylesheet" href="/xterm.css">
+<style>
+:root{--bg:#faf8f3;--surface:#ffffff;--paper:#f4f2eb;--ink0:#1c2128;--ink1:#4b5563;--ink2:#6b7280;--line:#e5e2d8;--blue:#2563eb;--blue-soft:#eff6ff;--green:#16a34a;--green-soft:#f0fdf4;--red:#dc2626;--red-soft:#fef2f2;--amber:#d97706;--amber-soft:#fffbeb;--term-bg:#faf8f3;--term-fg:#1c2128}
+:root[data-theme=dark]{--bg:#13161b;--surface:#1a1e24;--paper:#15191f;--ink0:#e5e7eb;--ink1:#b5bec9;--ink2:#8590a0;--line:#2a303a;--blue:#3b82f6;--blue-soft:rgba(59,130,246,.14);--green:#22c55e;--green-soft:rgba(34,197,94,.14);--red:#f87171;--red-soft:rgba(248,113,113,.14);--amber:#fbbf24;--amber-soft:rgba(251,191,36,.14);--term-bg:#13161b;--term-fg:#e5e7eb}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink0);font:12.5px/1.45 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+.mono{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+button,input,select{font:inherit;color:inherit;outline:none}
+.btn{height:27px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink0);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;transition:background .12s,border-color .12s}
+.btn:hover:not(:disabled){background:var(--paper)}
+.btn:disabled{opacity:.48;cursor:not-allowed}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:500}
+.btn.primary:hover:not(:disabled){background:var(--blue);border-color:var(--blue);color:#fff;filter:brightness(1.08)}
+.btn.danger{color:var(--red);border-color:rgba(220,38,38,.32)}
+.btn.danger:hover:not(:disabled){background:var(--red-soft);color:var(--red)}
+.btn.ro-on{background:var(--green-soft);border-color:rgba(22,163,74,.32);color:var(--green);font-weight:500}
+.btn.ro-on:hover:not(:disabled){background:var(--green-soft);color:var(--green);filter:brightness(.97)}
+.btn.ro-off{background:var(--amber-soft);border-color:rgba(217,119,6,.36);color:var(--amber);font-weight:500}
+.btn.ro-off:hover:not(:disabled){background:var(--amber-soft);color:var(--amber);filter:brightness(.97)}
+.btn.icon{width:27px;padding:0;justify-content:center}
+.inp,.sel{height:27px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink0);font-size:12px}
+.inp:focus,.sel:focus{border-color:var(--blue)}
+.topbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--paper);flex-shrink:0;flex-wrap:wrap}
+.topbar .sel{min-width:170px;max-width:250px;flex:1}
+.tabs{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:2px;gap:2px}
+.tab{height:23px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:var(--ink2);cursor:pointer;font-size:11.5px;white-space:nowrap}
+.tab.active{background:var(--surface);color:var(--ink0);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.spacer{flex:1;min-width:4px}
+.toast{position:fixed;top:44px;left:12px;right:12px;margin:0 auto;width:fit-content;max-width:calc(100% - 24px);z-index:80;padding:7px 12px;border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink0);box-shadow:0 6px 20px rgba(0,0,0,.14);font-size:12px;word-break:break-word;display:none}
+.toast.show{display:block}
+.toast.err{border-color:var(--red);background:var(--red-soft);color:var(--red)}
+.stage{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.pane{flex:1;min-height:0;display:none;flex-direction:column;overflow:hidden}
+.pane.active{display:flex}
+.empty-state{margin:auto;text-align:center;max-width:340px;padding:20px;color:var(--ink2)}
+.empty-state h3{margin:0 0 6px;font-size:14px;color:var(--ink0)}
+.empty-state p{margin:0 0 14px;font-size:12px;line-height:1.55}
+.term-tools{display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--surface);flex-shrink:0}
+.sess-bar{display:none;align-items:center;gap:4px;padding:4px 10px;border-bottom:1px solid var(--line);background:var(--bg);overflow-x:auto;flex-shrink:0}
+.sess-bar.show{display:flex}
+.sess-tab{height:24px;padding:0 6px 0 8px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink1);font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;max-width:210px;transition:background .12s,border-color .12s}
+.sess-tab:hover{background:var(--surface);color:var(--ink0)}
+.sess-tab.active{background:var(--surface);border-color:rgba(37,99,235,.45);color:var(--ink0);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.sess-tab .lbl{overflow:hidden;text-overflow:ellipsis}
+.sess-tab .x{border:0;background:transparent;color:var(--ink2);width:16px;height:16px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;font-size:11px;line-height:1}
+.sess-tab .x:hover{background:var(--red-soft);color:var(--red)}
+.dot.warn{background:var(--amber)}
+.term-wrap{flex:1;min-height:0;padding:6px 8px;background:var(--term-bg);overflow:hidden;position:relative}
+.term-slot{width:100%;height:100%;display:none}
+.term-slot.active{display:block}
+.term-slot .xterm{height:100%;background:var(--term-bg)}
+.term-slot .xterm-viewport{background-color:var(--term-bg) !important;overflow-y:auto !important}
+.term-slot .xterm-viewport::-webkit-scrollbar{width:7px;height:7px}
+.term-slot .xterm-viewport::-webkit-scrollbar-track{background:transparent}
+.term-slot .xterm-viewport::-webkit-scrollbar-thumb{background:rgba(128,128,128,.28);border-radius:4px}
+.sftp-bar{display:flex;align-items:center;gap:5px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--surface);flex-shrink:0;flex-wrap:wrap}
+.sftp-bar .path-inp{flex:1;min-width:140px}
+.sftp-table-wrap{flex:1;min-height:0;overflow:auto;background:var(--surface);position:relative}
+.sftp-table-wrap.dragover::after{content:"松开鼠标上传到当前目录";position:absolute;inset:8px;border:2px dashed var(--blue);border-radius:8px;background:var(--blue-soft);color:var(--blue);display:flex;align-items:center;justify-content:center;font-weight:600;pointer-events:none}
+table.files{width:100%;border-collapse:collapse;font-size:12px}
+table.files thead th{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--line);text-align:left;padding:6px 10px;font-weight:600;color:var(--ink2);font-size:11px;white-space:nowrap}
+table.files tbody tr{border-bottom:1px solid var(--line)}
+table.files tbody tr:hover{background:var(--paper)}
+table.files td{padding:5px 10px;white-space:nowrap;vertical-align:middle}
+table.files td.name-cell{width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.row-acts{display:inline-flex;gap:4px;opacity:.72}
+tr:hover .row-acts{opacity:1}
+.mini-btn{height:22px;padding:0 7px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--ink1);cursor:pointer;font-size:11px}
+.mini-btn:hover{background:var(--bg);color:var(--ink0)}
+.mini-btn.danger:hover{background:var(--red-soft);color:var(--red);border-color:rgba(220,38,38,.3)}
+.foot{display:flex;align-items:center;gap:8px;padding:4px 10px;border-top:1px solid var(--line);background:var(--paper);font-size:11px;color:var(--ink2);flex-shrink:0}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ink2);flex-shrink:0}
+.dot.on{background:var(--green)}
+dialog{width:min(440px,94vw);max-height:90vh;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink0);box-shadow:0 16px 40px rgba(0,0,0,.22)}
+dialog::backdrop{background:rgba(15,23,42,.38)}
+dialog h3{margin:0 0 12px;font-size:14px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.field label{font-size:11.5px;color:var(--ink1)}
+.field-row{display:flex;gap:8px}
+.field-row .field{flex:1}
+.dlg-acts{display:flex;justify-content:flex-end;gap:6px;margin-top:14px}
+.code-box{padding:8px 10px;border-radius:6px;background:var(--paper);border:1px solid var(--line);font-size:11.5px;word-break:break-all;white-space:pre-wrap;max-height:52vh;overflow:auto;margin:8px 0}
+.alert-box{padding:9px 11px;border-radius:7px;border:1px solid var(--red);background:var(--red-soft);color:var(--red);font-size:12px;line-height:1.5;margin-bottom:10px}
+.hint{font-size:11px;color:var(--ink2)}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <select id="hostSel" class="sel" aria-label="Host"></select>
+  <button id="btnAdd" class="btn icon" title="新建主机">＋</button>
+  <button id="btnEdit" class="btn icon" title="编辑主机">✎</button>
+  <button id="btnDel" class="btn icon danger" title="删除主机">✕</button>
+  <button id="btnConn" class="btn primary" data-t="连接|Connect">连接</button>
+  <span class="spacer"></span>
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="ssh" data-t="SSH 终端|SSH">SSH 终端</button>
+    <button class="tab" data-tab="sftp" data-t="SFTP 文件|SFTP">SFTP 文件</button>
+  </div>
+</div>
+
+<div id="sessBar" class="sess-bar" role="tablist"></div>
+<div id="toast" class="toast" role="status"></div>
+
+<div class="stage">
+  <div id="paneSsh" class="pane active">
+    <div id="sshEmpty" class="empty-state">
+      <h3 data-t="超轻量 SSH 终端 &amp; SFTP|Lite SSH &amp; SFTP">超轻量 SSH 终端 &amp; SFTP</h3>
+      <p data-t="选择或新建服务器后点击「连接」。凭据使用 Windows DPAPI 加密存盘，首次连接强制核验主机指纹。|Pick or add a host to connect. Credentials are DPAPI-encrypted and host keys use strict TOFU.">选择或新建服务器后点击「连接」。凭据使用 Windows DPAPI 加密存盘，首次连接强制核验主机指纹。</p>
+      <button id="btnEmptyAdd" class="btn primary" data-t="＋ 新建主机|＋ New Host">＋ 新建主机</button>
+    </div>
+    <div id="sshLive" style="display:none;flex:1;min-height:0;flex-direction:column">
+      <div class="term-tools">
+        <button id="btnCopySel" class="btn" data-t="复制选中|Copy">复制选中</button>
+        <button id="btnSendTerm" class="btn" data-t="发给终端|Send to Agent">发给终端</button>
+        <button id="btnClearTerm" class="btn" data-t="清屏|Clear">清屏</button>
+        <button id="btnReconnect" class="btn" data-t="重连|Reconnect">重连</button>
+        <button id="btnDisconnectCur" class="btn danger" data-t="断开|Disconnect">断开</button>
+        <span class="spacer"></span>
+        <button id="btnFp" class="btn" data-t="主机指纹|Fingerprint">主机指纹</button>
+      </div>
+      <div id="termWrap" class="term-wrap"></div>
+    </div>
+  </div>
+
+  <div id="paneSftp" class="pane">
+    <div id="sftpEmpty" class="empty-state">
+      <h3 data-t="SFTP 文件管理|SFTP Files">SFTP 文件管理</h3>
+      <p data-t="请先连接一台 SSH 主机，随后可在此浏览、预览、下载与上传远程文件（默认只读保护）。|Connect to an SSH host first to browse, preview, download, and upload files (read-only by default).">请先连接一台 SSH 主机，随后可在此浏览、预览、下载与上传远程文件（默认只读保护）。</p>
+    </div>
+    <div id="sftpLive" style="display:none;flex:1;min-height:0;flex-direction:column">
+      <div class="sftp-bar">
+        <button id="btnUpDir" class="btn icon" title="上级目录">↑</button>
+        <input id="sftpPath" class="inp mono path-inp" spellcheck="false" placeholder="/">
+        <button id="btnGoDir" class="btn" data-t="前往|Go">前往</button>
+        <button id="btnRefreshDir" class="btn icon" title="刷新">↻</button>
+        <input id="sftpFilter" class="inp" style="width:120px" placeholder="筛选文件名…">
+        <button id="btnRo" class="btn ro-on">🔒 只读</button>
+        <button id="btnMkdir" class="btn" data-t="＋目录|＋Dir">＋目录</button>
+        <button id="btnUpload" class="btn primary" data-t="上传|Upload">上传</button>
+        <input id="uploadFileInp" type="file" hidden>
+      </div>
+      <div id="sftpDrop" class="sftp-table-wrap">
+        <table class="files">
+          <thead><tr>
+            <th data-t="名称|Name">名称</th>
+            <th data-t="大小|Size">大小</th>
+            <th data-t="权限|Mode">权限</th>
+            <th data-t="修改时间|Modified">修改时间</th>
+            <th data-t="操作|Actions">操作</th>
+          </tr></thead>
+          <tbody id="sftpBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  <span id="statusDot" class="dot"></span>
+  <span id="statusText" class="mono">未连接</span>
+  <span class="spacer"></span>
+  <span id="termSize" class="mono"></span>
+</div>
+
+<dialog id="dlgHost">
+  <h3 id="dlgHostTitle">新建主机</h3>
+  <form id="hostForm" autocomplete="off">
+    <div class="field"><label data-t="名称|Name">名称</label><input id="fName" class="inp" required maxlength="80" placeholder="例如：生产服务器"></div>
+    <div class="field-row">
+      <div class="field" style="flex:3"><label data-t="主机地址|Host / IP">主机地址</label><input id="fHost" class="inp mono" required maxlength="253" spellcheck="false" placeholder="ssh.example.org"></div>
+      <div class="field" style="flex:1"><label data-t="端口|Port">端口</label><input id="fPort" class="inp mono" type="number" min="1" max="65535" value="22" required></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label data-t="用户名|Username">用户名</label><input id="fUser" class="inp mono" required maxlength="80" spellcheck="false" placeholder="root"></div>
+      <div class="field"><label data-t="认证方式|Auth">认证方式</label>
+        <select id="fAuth" class="sel"><option value="password">密码 (Password)</option><option value="key">私钥 (Private Key)</option></select>
+      </div>
+    </div>
+    <div id="keyRow" class="field" style="display:none">
+      <label data-t="私钥文件（仅在本地后端加密，不进入浏览器）|Private Key File (encrypted in backend)">私钥文件（仅在本地后端加密，不进入浏览器）</label>
+      <div class="field-row" style="align-items:center">
+        <button type="button" id="btnPickKey" class="btn" data-t="选择私钥文件…|Choose Key File…">选择私钥文件…</button>
+        <span id="keyFileLabel" class="hint mono" style="overflow:hidden;text-overflow:ellipsis">未选择</span>
+      </div>
+    </div>
+    <div class="field">
+      <label id="pwLabel">密码（支持粘贴，留空则连接时询问）</label>
+      <input id="fPass" class="inp" type="password" autocomplete="new-password" placeholder="留空表示连接时输入或保持原密码">
+    </div>
+    <div id="keepRow" class="hint" style="display:none;margin-bottom:6px"></div>
+    <div class="dlg-acts">
+      <button type="button" id="btnHostCancel" class="btn" data-t="取消|Cancel">取消</button>
+      <button type="button" id="btnHostSaveOnly" class="btn" data-t="仅保存|Save Only">仅保存</button>
+      <button type="submit" class="btn primary" data-t="保存并连接|Save &amp; Connect">保存并连接</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgPrompt">
+  <h3 id="promptTitle"></h3>
+  <div id="promptBody"></div>
+  <div id="promptInputWrap" class="field" style="display:none;margin-top:8px">
+    <input id="promptInput" class="inp">
+  </div>
+  <div class="dlg-acts">
+    <button type="button" id="btnPromptCancel" class="btn" data-t="取消|Cancel">取消</button>
+    <button type="button" id="btnPromptOk" class="btn primary" data-t="确定|Confirm">确定</button>
+  </div>
+</dialog>
+
+<dialog id="dlgPreview" style="width:min(680px,95vw)">
+  <h3 id="previewTitle" class="mono"></h3>
+  <pre id="previewCode" class="code-box mono"></pre>
+  <div class="dlg-acts">
+    <button type="button" id="btnPrevCopy" class="btn" data-t="复制内容|Copy">复制内容</button>
+    <button type="button" id="btnPrevSend" class="btn" data-t="发给终端|Send to Agent">发给终端</button>
+    <button type="button" id="btnPrevClose" class="btn primary" data-t="关闭|Close">关闭</button>
+  </div>
+</dialog>
+
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

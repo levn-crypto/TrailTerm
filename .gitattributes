@@ -1,0 +1,13 @@
+# Preserve exact bytes for hash-verified fixtures, migrations, and lockfiles across Windows/macOS.
+tests/fixtures/** -text
+tests/golden/** -text
+migrations/** -text
+Cargo.lock -text
+apps/desktop/src-tauri/gen/schemas/*.json text eol=lf
+apps/desktop/src-tauri/icons/* -text
+apps/desktop/package-lock.json -text
+plugins/trailterm-*/assets/** -text
+plugins/shared/*-LICENSE.txt -text
+third-party/licenses/** -text
+/LICENSE -text
+templates/trailterm-plugin-template/LICENSE -text

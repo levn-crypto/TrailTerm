@@ -1,0 +1,40 @@
+# Build outputs & dependencies
+/target/
+**/target/
+apps/desktop/src-tauri/binaries/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+
+# Local screenshots
+.screenshots/
+
+# Local databases & runtime state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Logs, raw reports & scratch
+/reports/
+*.log
+
+# Credentials & local secrets
+.env
+.env.*
+auth.json
+*.pfx
+*.p12
+*.key
+
+# Offline toolchain archives in workspace root
+*.tar.xz
+channel-rust-*.toml
+
+# Local-only product specs, design prototypes, roadmaps & engineering process docs
+/docs/
+/Agent_Editor_*.md
+/agent-editor-demo.html

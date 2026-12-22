@@ -1,0 +1,55 @@
+# TrailTerm
+
+[English](README.md) · [从源码构建](#从源码构建) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
+
+**让编程 Agent 接入你的真实开发环境。** 在同一个工作区运行自己的命令行工具、查看数据库表结构、核对 Git 改动，再把审阅结果交给下一次会话。只想查看代码差异也可以直接使用，无需配置 API。
+
+**Windows x64 源码预览版。** 暂无公开安装包，默认在线插件源尚未启用。macOS、Linux 桌面端尚未验证。
+
+[已知限制与解决办法](KNOWN_LIMITATIONS.md#中文) · [参与开发](CONTRIBUTING.md) · [私下报告安全问题](SECURITY.md)
+
+## 从源码构建
+
+准备 Git、PowerShell 7、Node.js 22.14 和 npm、rustup 与 Rust 1.95.0 MSVC 工具链、Visual Studio C++ 生成工具及 Windows SDK、WebView2 Runtime。在仓库根目录用 PowerShell 逐条执行，任何一步出错先停下排查。首次构建需联网下载依赖。
+
+```powershell
+cargo fetch --locked
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+cargo build --locked --release -p ae-proxy
+cargo build --locked --release -p agent-editor-desktop --features tauri/custom-protocol
+.\target\release\ae-proxy.exe --health
+.\target\release\TrailTerm.exe
+```
+
+健康检查应返回组件 `ae-proxy` 和 `ok: true`。请将两个程序保留在同一目录。重新构建时若提示拒绝访问，先关闭占用该输出目录的实例。
+
+## 五分钟体验一次代码审查
+
+构建完成后，在另一个 PowerShell 窗口执行以下命令。它会创建一个独立的临时 Git 仓库，最后一行打印路径。
+
+```powershell
+$demo = Join-Path $env:TEMP ("trailterm-" + [guid]::NewGuid())
+git init -q $demo
+Set-Content (Join-Path $demo "price.py") "rate = 1"
+git -C $demo add price.py
+git -C $demo -c user.name=Demo -c user.email=demo@example.invalid commit -qm baseline
+Set-Content (Join-Path $demo "price.py") "rate = 2"
+$demo
+```
+
+1. 点击「打开项目」，粘贴输出路径，选择「打开此目录」。
+2. 在「Git → 更改」选择 `price.py`，应看到 `rate = 1` 改成了 `rate = 2`。
+3. 若没有显示，点击「刷新 Diff / 事件」。回到创建样例的窗口执行 `git -C $demo diff` 核对。整个样例无需远程仓库或账号。
+
+到这里就完成了本地体验。可以留空 AI 设置，跳过 CLI 登录、插件安装和 MCP 配置。样例仓库保留在系统临时目录中。
+
+## 接入日常工具
+
+- **终端 Agent**　打开项目终端，用 `Get-Location` 确认目录，启动已安装的 `codex` 或 `claude`。登录与计费由对应 CLI 处理。找不到命令时，用 `Get-Command codex` 核对 PATH。参见 [CLI 能力与替代路径](CONTRIBUTING.md#cli-coverage)。
+- **数据库**　安装 Python，完成上述依赖下载后，在仓库根目录运行 `.\plugins\trailterm-db\package.ps1`。在插件管理中选择「导入本地包 (.zip)」，打开 `plugins/trailterm-db/dist/trailterm-db-windows-x64.zip`。启用后右键单击终端打开插件。先连接测试库，只选测试表，发送表结构前核对目标终端和内容。另见 [DB](plugins/trailterm-db/README.md)、[SSH](plugins/trailterm-ssh/README.md)、[JumpServer](plugins/trailterm-jumpserver/README.md)。
+- **审查与交接**　在已有消息记录并完成绑定的终端打开「消息目录 → 期间改动 → 从现在开始记录」。修改文件后，选择「核对期间改动」，逐项查看并标记已审阅，再「生成交接摘要」并检查后复制。期间可能有其他进程写入，不能凭摘要断定改动作者。没有消息目录时可先使用 Git 面板。
+
+启用 AI 或安装原生插件前，请阅读[数据去向与安全说明](SECURITY.md)。另见[参与开发与受控 pytest](CONTRIBUTING.md)、[变更记录](CHANGELOG.md)、[分发声明](third-party/README.md)。
+
+主程序、自研插件及模板的原创代码采用 [MIT](LICENSE)。第三方组件保留原许可，包括 [xterm.js](plugins/shared/xterm-LICENSE.txt) 和 [addon-fit](plugins/shared/addon-fit-LICENSE.txt)。

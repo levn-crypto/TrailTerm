@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="__LOCALE__" data-theme="__THEME__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TrailTerm JumpServer</title>
+<link rel="stylesheet" href="/xterm.css">
+<style>
+:root{--bg:#faf8f3;--surface:#ffffff;--paper:#f4f2eb;--ink0:#1c2128;--ink1:#4b5563;--ink2:#6b7280;--line:#e5e2d8;--blue:#2563eb;--blue-soft:#eff6ff;--green:#16a34a;--green-soft:#f0fdf4;--red:#dc2626;--red-soft:#fef2f2;--amber:#d97706;--term-bg:#faf8f3;--term-fg:#1c2128}
+:root[data-theme=dark]{--bg:#13161b;--surface:#1a1e24;--paper:#15191f;--ink0:#e5e7eb;--ink1:#b5bec9;--ink2:#8590a0;--line:#2a303a;--blue:#3b82f6;--blue-soft:rgba(59,130,246,.14);--green:#22c55e;--green-soft:rgba(34,197,94,.14);--red:#f87171;--red-soft:rgba(248,113,113,.14);--amber:#fbbf24;--term-bg:#13161b;--term-fg:#e5e7eb}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink0);font:12.5px/1.45 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+.mono{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+button,input,select{font:inherit;color:inherit;outline:none}
+.btn{height:27px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink0);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;transition:background .12s,border-color .12s}
+.btn:hover:not(:disabled){background:var(--paper)}
+.btn:disabled{opacity:.48;cursor:not-allowed}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:500}
+.btn.primary:hover:not(:disabled){background:var(--blue);border-color:var(--blue);color:#fff;filter:brightness(1.08)}
+.btn.danger{color:var(--red);border-color:rgba(220,38,38,.32)}
+.btn.danger:hover:not(:disabled){background:var(--red-soft);color:var(--red)}
+.btn.icon{width:27px;padding:0;justify-content:center}
+.inp,.sel{height:27px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink0);font-size:12px}
+.inp:focus,.sel:focus{border-color:var(--blue)}
+.topbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--paper);flex-shrink:0;flex-wrap:wrap}
+.topbar .sel{min-width:165px;max-width:240px;flex:1}
+.tabs{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:2px;gap:2px}
+.tab{height:23px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:var(--ink2);cursor:pointer;font-size:11.5px;white-space:nowrap}
+.tab.active{background:var(--surface);color:var(--ink0);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.spacer{flex:1;min-width:4px}
+.sess-bar{display:none;align-items:center;gap:4px;padding:4px 10px;border-bottom:1px solid var(--line);background:var(--bg);overflow-x:auto;flex-shrink:0}
+.sess-bar.show{display:flex}
+.sess-tab{height:24px;padding:0 6px 0 8px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink1);font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;max-width:220px}
+.sess-tab:hover{background:var(--surface);color:var(--ink0)}
+.sess-tab.active{background:var(--surface);border-color:rgba(37,99,235,.45);color:var(--ink0);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.sess-tab .lbl{overflow:hidden;text-overflow:ellipsis}
+.sess-tab .x{border:0;background:transparent;color:var(--ink2);width:16px;height:16px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;font-size:11px;line-height:1}
+.sess-tab .x:hover{background:var(--red-soft);color:var(--red)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ink2);flex-shrink:0}
+.dot.on{background:var(--green)}
+.dot.warn{background:var(--amber)}
+.toast{position:fixed;top:44px;left:12px;right:12px;margin:0 auto;width:fit-content;max-width:calc(100% - 24px);z-index:80;padding:7px 12px;border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink0);box-shadow:0 6px 20px rgba(0,0,0,.14);font-size:12px;word-break:break-word;display:none}
+.toast.show{display:block}
+.toast.err{border-color:var(--red);background:var(--red-soft);color:var(--red)}
+.stage{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.pane{flex:1;min-height:0;display:none;flex-direction:column;overflow:hidden}
+.pane.active{display:flex}
+.empty-state{margin:auto;text-align:center;max-width:360px;padding:20px;color:var(--ink2)}
+.empty-state h3{margin:0 0 6px;font-size:14px;color:var(--ink0)}
+.empty-state p{margin:0 0 14px;font-size:12px;line-height:1.55}
+.asset-bar{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--surface);flex-shrink:0}
+.asset-bar .inp{flex:1}
+.asset-list{flex:1;min-height:0;overflow-y:auto;background:var(--surface)}
+.asset-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);transition:background .1s}
+.asset-row:hover{background:var(--paper)}
+.asset-info{flex:1;min-width:0}
+.asset-name{font-weight:550;color:var(--ink0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.asset-meta{font-size:11px;color:var(--ink2);display:flex;gap:8px;align-items:center;margin-top:2px;flex-wrap:wrap}
+.tag{font-size:10px;padding:1px 6px;border-radius:4px;background:var(--paper);border:1px solid var(--line);color:var(--ink1)}
+.term-tools{display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--surface);flex-shrink:0}
+.zbar{display:none;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--blue-soft);color:var(--ink0);font-size:11.5px;flex-shrink:0}
+.zbar.show{display:flex}
+.zbar-track{flex:1;min-width:60px;height:6px;border-radius:99px;background:rgba(37,99,235,.18);overflow:hidden}
+.zbar-fill{height:100%;width:0;background:var(--blue);transition:width .12s linear}
+.term-wrap{flex:1;min-height:0;padding:6px 8px;background:var(--term-bg);overflow:hidden;position:relative}
+.term-slot{width:100%;height:100%;display:none}
+.term-slot.active{display:block}
+.term-slot .xterm{height:100%;background:var(--term-bg)}
+.term-slot .xterm-viewport{background-color:var(--term-bg) !important;overflow-y:auto !important}
+.term-slot .xterm-viewport::-webkit-scrollbar{width:7px;height:7px}
+.term-slot .xterm-viewport::-webkit-scrollbar-track{background:transparent}
+.term-slot .xterm-viewport::-webkit-scrollbar-thumb{background:rgba(128,128,128,.28);border-radius:4px}
+.foot{display:flex;align-items:center;gap:8px;padding:4px 10px;border-top:1px solid var(--line);background:var(--paper);font-size:11px;color:var(--ink2);flex-shrink:0}
+dialog{width:min(450px,94vw);max-height:90vh;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink0);box-shadow:0 16px 40px rgba(0,0,0,.22)}
+dialog::backdrop{background:rgba(15,23,42,.38)}
+dialog h3{margin:0 0 12px;font-size:14px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.field label{font-size:11.5px;color:var(--ink1)}
+.dlg-acts{display:flex;justify-content:flex-end;gap:6px;margin-top:14px}
+.code-box{padding:8px 10px;border-radius:6px;background:var(--paper);border:1px solid var(--line);font-size:11.5px;word-break:break-all;white-space:pre-wrap;max-height:46vh;overflow:auto;margin:8px 0}
+.alert-box{padding:9px 11px;border-radius:7px;border:1px solid var(--red);background:var(--red-soft);color:var(--red);font-size:12px;line-height:1.5;margin-bottom:10px}
+.hint{font-size:11px;color:var(--ink2);line-height:1.45}
+.sys-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.sys-btn{width:100%;justify-content:space-between;height:34px;padding:0 10px}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <select id="profSel" class="sel" aria-label="JumpServer"></select>
+  <button id="btnAdd" class="btn icon" title="添加 JumpServer">＋</button>
+  <button id="btnEdit" class="btn icon" title="编辑配置">✎</button>
+  <button id="btnDel" class="btn icon danger" title="删除配置">✕</button>
+  <button id="btnLoad" class="btn primary" data-t="加载资产|Load">加载资产</button>
+  <span class="spacer"></span>
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="assets" data-t="资产列表|Assets">资产列表</button>
+    <button id="tabTermBtn" class="tab" data-tab="term" data-t="终端|Terminal">终端</button>
+  </div>
+</div>
+
+<div id="sessBar" class="sess-bar" role="tablist"></div>
+<div id="toast" class="toast" role="status"></div>
+
+<div class="stage">
+  <div id="paneAssets" class="pane active">
+    <div id="assetsEmpty" class="empty-state">
+      <h3 data-t="JumpServer 堡垒机面板 (HTTPS / WSS)|JumpServer Bastion (HTTPS / WSS)">JumpServer 堡垒机面板 (HTTPS / WSS)</h3>
+      <p data-t="添加 JumpServer 地址与个人 AccessKey（经 Windows DPAPI 加密存盘），全程走 443 端口拉取授权资产并一键直连终端。|Add your JumpServer URL and AccessKey (DPAPI-encrypted). Runs over port 443 HTTPS/WSS with zero port-2222 requirement.">添加 JumpServer 地址与个人 AccessKey（经 Windows DPAPI 加密存盘），全程走 443 端口拉取授权资产并一键直连终端。</p>
+      <button id="btnEmptyAdd" class="btn primary" data-t="＋ 添加 JumpServer|＋ Add JumpServer">＋ 添加 JumpServer</button>
+    </div>
+    <div id="assetsLive" style="display:none;flex:1;min-height:0;flex-direction:column">
+      <div class="asset-bar">
+        <input id="assetSearch" class="inp" placeholder="搜索主机名 / IP / 备注（回车服务端检索）…">
+        <button id="btnSearch" class="btn" data-t="搜索|Search">搜索</button>
+        <span id="assetCount" class="hint mono"></span>
+      </div>
+      <div id="assetList" class="asset-list"></div>
+    </div>
+  </div>
+
+  <div id="paneTerm" class="pane">
+    <div id="termEmpty" class="empty-state">
+      <h3 data-t="尚未打开堡垒机终端|No Active Terminal">尚未打开堡垒机终端</h3>
+      <p data-t="切换到「资产列表」点击任意主机即可通过一次性 Connection Token 直连。|Switch to Assets and click any host to open a live terminal via one-time Connection Token.">切换到「资产列表」点击任意主机即可通过一次性 Connection Token 直连。</p>
+      <button id="btnBackAssets" class="btn primary" data-t="查看资产列表|Browse Assets">查看资产列表</button>
+    </div>
+    <div id="termLive" style="display:none;flex:1;min-height:0;flex-direction:column">
+      <div class="term-tools">
+        <button id="btnCopySel" class="btn" data-t="复制选中|Copy">复制选中</button>
+        <button id="btnSendTerm" class="btn" data-t="发给终端|Send to Agent">发给终端</button>
+        <button id="btnClearTerm" class="btn" data-t="清屏|Clear">清屏</button>
+        <button id="btnReconnect" class="btn" data-t="重连|Reconnect">重连</button>
+        <button id="btnDisconnect" class="btn danger" data-t="断开|Disconnect">断开</button>
+        <span class="spacer"></span>
+        <span id="termSize" class="hint mono"></span>
+      </div>
+      <div id="zBar" class="zbar">
+        <span id="zBarLabel" class="mono"></span>
+        <div class="zbar-track"><div id="zBarFill" class="zbar-fill"></div></div>
+        <span id="zBarStat" class="mono hint"></span>
+        <button id="btnZCancel" class="btn danger" style="height:22px;padding:0 8px;font-size:11px" data-t="取消|Cancel">取消</button>
+      </div>
+      <div id="termWrap" class="term-wrap"></div>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  <span id="statusDot" class="dot"></span>
+  <span id="statusText" class="mono">未连接</span>
+  <span class="spacer"></span>
+  <span id="userBadge" class="mono"></span>
+</div>
+
+<dialog id="dlgProfile">
+  <h3 id="dlgProfTitle">添加 JumpServer</h3>
+  <form id="profForm" autocomplete="off">
+    <div class="field"><label data-t="名称|Name">名称</label><input id="fName" class="inp" required maxlength="80" placeholder="例如：生产堡垒机"></div>
+    <div class="field"><label data-t="JumpServer 网址|JumpServer URL">JumpServer 网址</label><input id="fUrl" class="inp mono" required spellcheck="false" placeholder="https://access.example.com"></div>
+    <div class="field"><label>AccessKey ID</label><input id="fAkId" class="inp mono" required spellcheck="false" placeholder="在 JumpServer 个人设置 → API 密钥 中创建"></div>
+    <div class="field"><label id="akSecLabel">AccessKey Secret（支持粘贴，DPAPI 加密存盘）</label><input id="fAkSec" class="inp mono" type="password" autocomplete="new-password" placeholder="粘贴 AccessKey Secret"></div>
+    <div class="field"><label data-t="组织 ID（可选，一般留空）|Organization ID (optional)">组织 ID（可选，一般留空）</label><input id="fOrg" class="inp mono" spellcheck="false" placeholder="默认留空"></div>
+    <div id="keepHint" class="hint" style="display:none;margin-bottom:6px"></div>
+    <div class="dlg-acts">
+      <button type="button" id="btnProfCancel" class="btn" data-t="取消|Cancel">取消</button>
+      <button type="submit" class="btn primary" data-t="保存并加载资产|Save &amp; Load">保存并加载资产</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgPrompt">
+  <h3 id="promptTitle"></h3>
+  <div id="promptBody"></div>
+  <div class="dlg-acts">
+    <button type="button" id="btnPromptCancel" class="btn" data-t="取消|Cancel">取消</button>
+    <button type="button" id="btnPromptOk" class="btn primary" data-t="确定|Confirm">确定</button>
+  </div>
+</dialog>
+
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
