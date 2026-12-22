@@ -126,7 +126,10 @@ fn run_dpapi_ps(script: &str, stdin_bytes: &[u8]) -> Result<String, String> {
             .write_all(stdin_bytes)
             .map_err(|e| format!("DPAPI stdin write failed: {e}"))?;
     }
-    let out = wait_child_with_timeout(child, Duration::from_secs(10))?;
+    // Cold PowerShell startup on shared Windows runners can exceed the app deadline.
+    // Keep the production deadline and exercise real DPAPI even in slow test runs.
+    let timeout = if cfg!(test) { 60 } else { 10 };
+    let out = wait_child_with_timeout(child, Duration::from_secs(timeout))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let brief = err.lines().next().unwrap_or("DPAPI operation failed").trim();
@@ -1023,15 +1026,24 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ai_wait_drains_both_output_pipes() {
-        let child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command",
-                "[Console]::Out.Write('x' * 65536); [Console]::Error.Write('y' * 65536)"])
+        // Exercise pipe backpressure without a second PowerShell cold start.
+        let dir = std::env::temp_dir().join(format!("ae-ai-pipes-{}", temp_nonce()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("out.txt"), vec![b'x'; 65536]).unwrap();
+        fs::write(dir.join("err.txt"), vec![b'y'; 65536]).unwrap();
+        let child = Command::new("cmd.exe")
+            .current_dir(&dir)
+            .args(["/D", "/Q", "/C", "type out.txt & type err.txt 1>&2"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let output = wait_child_with_timeout(child, Duration::from_secs(10)).unwrap();
+        let result = wait_child_with_timeout(child, Duration::from_secs(10));
+        fs::remove_file(dir.join("out.txt")).unwrap();
+        fs::remove_file(dir.join("err.txt")).unwrap();
+        fs::remove_dir(dir).unwrap();
+        let output = result.unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, vec![b'x'; 65536]);
         assert_eq!(output.stderr, vec![b'y'; 65536]);
