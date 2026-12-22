@@ -1,12 +1,32 @@
-# TrailTerm
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/icon.png" width="88" height="88" alt="">
+</p>
+<h1 align="center">TrailTerm</h1>
 
-[English](README.md) · [从源码构建](#从源码构建) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
+<p align="center"><strong>在 Windows 终端里运行编程 Agent、审查改动、交接任务</strong></p>
 
-**让编程 Agent 接入你的真实开发环境。** 在同一个工作区运行自己的命令行工具、查看数据库表结构、核对 Git 改动，再把审阅结果交给下一次会话。只想查看代码差异也可以直接使用，无需配置 API。
+[English](README.md) · [从源码构建](#从源码构建) · [五分钟体验](#五分钟体验一次代码审查) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
 
-**Windows x64 源码预览版。** 暂无公开安装包，默认在线插件源尚未启用。macOS、Linux 桌面端尚未验证。
+在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
-[已知限制与解决办法](KNOWN_LIMITATIONS.md#中文) · [参与开发](CONTRIBUTING.md) · [私下报告安全问题](SECURITY.md)
+**Windows x64 · 源码预览版 · [MIT](LICENSE)**
+
+暂未提供公开安装包，默认在线插件源尚未启用。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
+
+![TrailTerm 终端显示价格计算差异和两项通过的测试，右侧 Git 面板列出两个改动文件](.github/assets/terminal-review.png)
+
+*示例项目正在修正折扣金额的舍入方式。左侧终端显示代码差异和 pytest 结果，右侧 Git 面板列出待审查的文件。*
+
+## 日常工作流
+
+| 任务 | 在 TrailTerm 中操作 |
+| --- | --- |
+| 核对 Agent 改了什么 | 在 PowerShell 中运行测试，在 Git 面板检查已暂存和未暂存的文件。 |
+| 补充真实环境信息 | 打开[数据库](plugins/trailterm-db/README.md)、[SSH](plugins/trailterm-ssh/README.md) 或 [JumpServer](plugins/trailterm-jumpserver/README.md)，选取内容，核对目标终端后再发送。 |
+| 追踪代码符号 | 浏览本地语义星图，或配置兼容的 MCP 客户端通过 `ae-proxy` 查询。 |
+| 交接未完成的工作 | 手动记录起点，核对期间改动，生成摘要并复制到下一次会话。 |
+
+[CLI 验证范围](CONTRIBUTING.md#cli-coverage) · [已知限制](KNOWN_LIMITATIONS.md#中文) · [参与开发](CONTRIBUTING.md) · [变更记录](CHANGELOG.md)
 
 ## 从源码构建
 

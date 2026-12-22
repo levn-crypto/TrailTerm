@@ -1,12 +1,32 @@
-# TrailTerm
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/icon.png" width="88" height="88" alt="">
+</p>
+<h1 align="center">TrailTerm</h1>
 
-[简体中文](README.zh-CN.md) · [Build](#build-on-windows) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
+<p align="center"><strong>A Windows terminal workspace for coding agents and code review</strong></p>
 
-Use your coding agent in the same workspace where you inspect database schemas, review Git changes and prepare handoffs. TrailTerm runs your own CLI in a terminal. You can also review local changes without an agent or API key.
+[简体中文](README.zh-CN.md) · [Build from source](#build-on-windows) · [Five-minute demo](#try-a-change-in-five-minutes) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
-**Windows x64 · source preview.** No public installer or default plugin registry yet. macOS and Linux desktop builds are unverified.
+Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
-[Known limits and workarounds](KNOWN_LIMITATIONS.md) · [Contribute](CONTRIBUTING.md) · [Private reporting options](SECURITY.md)
+**Windows x64 · Source preview · [MIT](LICENSE)**
+
+No installer or default plugin registry yet. The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
+
+![TrailTerm showing a Python pricing diff, two passing tests and two changed files in the Git panel](.github/assets/terminal-review.png)
+
+*Reviewing a rounding fix in a sample checkout project. The terminal shows the diff and pytest results alongside the Git panel.*
+
+## What you can do
+
+| Task | Workflow |
+| --- | --- |
+| Check an agent's edits | Run tests in PowerShell and inspect staged and unstaged files in Git. |
+| Share context from a service | Open [DB](plugins/trailterm-db/README.md), [SSH](plugins/trailterm-ssh/README.md) or [JumpServer](plugins/trailterm-jumpserver/README.md). Review the selected text and target terminal before sending. |
+| Trace a symbol | Explore the local code graph or query it from a compatible MCP client through `ae-proxy`. |
+| Hand off unfinished work | Mark a starting point, review subsequent changes, then copy a summary into another session. |
+
+[CLI coverage](CONTRIBUTING.md#cli-coverage) · [Known limitations](KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 
 ## Build on Windows
 
