@@ -49,6 +49,12 @@ pub fn configure_hidden_command(cmd: &mut Command) {
     let _ = cmd;
 }
 
+#[cfg(target_os = "windows")]
+fn system_powershell() -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot missing".to_string())?;
+    Ok(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+}
+
 pub fn protect_secret(plain: &str) -> Result<String, String> {
     if plain.is_empty() {
         return Ok(String::new());
@@ -56,15 +62,21 @@ pub fn protect_secret(plain: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         let script = r#"
+$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $plain = [Console]::In.ReadToEnd()
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
-$enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Convert]::ToBase64String($enc))
+$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v1")
+try {
+  $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  [Console]::Out.Write([Convert]::ToBase64String($enc))
+} finally {
+  if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
+}
 "#;
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
             .stdin(Stdio::piped())
@@ -81,11 +93,12 @@ $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Sys
             return Err("Windows DPAPI 加密凭证失败".to_string());
         }
         let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok(format!("dpapi:{b64}"))
+        Ok(format!("dpapi2:{b64}"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Ok(format!("b64:{}", crate::crypto::base64_encode(plain.as_bytes())))
+        let _ = plain;
+        Err("Secure OS credential storage is only implemented on Windows (DPAPI); refusing plaintext save".to_string())
     }
 }
 
@@ -94,17 +107,44 @@ pub fn unprotect_secret(stored: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     #[cfg(target_os = "windows")]
-    if let Some(b64) = stored.strip_prefix("dpapi:") {
-        let script = r#"
+    if let Some((b64, use_entropy)) = stored
+        .strip_prefix("dpapi2:")
+        .map(|s| (s, true))
+        .or_else(|| stored.strip_prefix("dpapi:").map(|s| (s, false)))
+    {
+        let script = if use_entropy {
+            r#"
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$b64 = [Console]::In.ReadToEnd().Trim()
+$enc = [Convert]::FromBase64String($b64)
+$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v1")
+$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+try {
+  [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
+} finally {
+  if ($dec) { [Array]::Clear($dec, 0, $dec.Length) }
+}
+"#
+        } else {
+            r#"
+$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $b64 = [Console]::In.ReadToEnd().Trim()
 $enc = [Convert]::FromBase64String($b64)
 $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
-"#;
-        let mut cmd = Command::new("powershell.exe");
+try {
+  [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
+} finally {
+  if ($dec) { [Array]::Clear($dec, 0, $dec.Length) }
+}
+"#
+        };
+        let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
             .stdin(Stdio::piped())
@@ -122,10 +162,6 @@ $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Sys
         }
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    if let Some(b64) = stored.strip_prefix("b64:") {
-        let raw = crate::crypto::base64_decode(b64)?;
-        return String::from_utf8(raw).map_err(|_| "凭证编码无效".to_string());
-    }
     Err("不支持的凭证存储格式".to_string())
 }
 
@@ -140,7 +176,7 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<(), String> {
 $txt = [Console]::In.ReadToEnd()
 Set-Clipboard -Value $txt
 "#;
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
             .stdin(Stdio::piped())
@@ -389,4 +425,25 @@ pub fn quote_ident_double(ident: &str) -> String {
 
 pub fn quote_ident_backtick(ident: &str) -> String {
     format!("`{}`", ident.replace('`', "``"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_storage_uses_entropy_bound_dpapi_and_rejects_plaintext_fallback() {
+        assert!(unprotect_secret("b64:c2VjcmV0").is_err());
+        #[cfg(target_os = "windows")]
+        {
+            let sealed = protect_secret("synthetic-db-pass-123").unwrap();
+            assert!(sealed.starts_with("dpapi2:"));
+            assert!(!sealed.contains("synthetic-db-pass-123"));
+            assert_eq!(unprotect_secret(&sealed).unwrap(), "synthetic-db-pass-123");
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(protect_secret("synthetic-db-pass-123").is_err());
+        }
+    }
 }

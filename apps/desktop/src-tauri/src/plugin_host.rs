@@ -379,11 +379,25 @@ pub fn verify_sha256_exact(bytes: &[u8], expected_hex: &str) -> Result<String, S
     Ok(actual)
 }
 
-fn fetch_https_bytes(url: &str) -> Result<Vec<u8>, String> {
+#[cfg(target_os = "windows")]
+fn system_powershell() -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot missing".to_string())?;
+    Ok(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+}
+
+fn validate_https_download_url(url: &str) -> Result<&str, String> {
     let trimmed = url.trim();
+    if trimmed.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0') || b.is_ascii_whitespace()) {
+        return Err("下载地址包含非法空白或控制字符".to_string());
+    }
     if !trimmed.starts_with("https://") {
         return Err("安全策略仅允许从 HTTPS 源下载插件或清单".to_string());
     }
+    Ok(trimmed)
+}
+
+fn fetch_https_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let trimmed = validate_https_download_url(url)?;
     let curl = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl);
     configure_hidden_command(&mut cmd);
@@ -394,10 +408,13 @@ fn fetch_https_bytes(url: &str) -> Result<Vec<u8>, String> {
         "--location",
         "--proto",
         "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "30",
         "--max-filesize",
         &MAX_ZIP_BYTES.to_string(),
+        "--",
         trimmed,
     ]);
     let out = cmd
@@ -435,7 +452,7 @@ try {
   }
 } finally { $z.Dispose() }
 "#;
-        let mut inspect = Command::new("powershell.exe");
+        let mut inspect = Command::new(system_powershell()?);
         configure_hidden_command(&mut inspect);
         inspect
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -460,7 +477,7 @@ try {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::ExtractToDirectory($env:TT_ZIP_SRC, $env:TT_ZIP_DST)
 "#;
-        let mut extract = Command::new("powershell.exe");
+        let mut extract = Command::new(system_powershell()?);
         configure_hidden_command(&mut extract);
         extract
             .args(["-NoProfile", "-NonInteractive", "-Command", extract_script])
@@ -553,11 +570,23 @@ fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn verify_manifest_id_match(manifest_id: &str, expected_id: Option<&str>) -> Result<(), String> {
+    if let Some(expected) = expected_id
+        && manifest_id != expected
+    {
+        return Err(format!(
+            "插件包 manifest ID ({manifest_id}) 与预期 ID ({expected}) 不一致，已拒绝安装"
+        ));
+    }
+    Ok(())
+}
+
 fn install_from_zip_path(
     zip_path: &Path,
     source: &str,
     trusted: bool,
     expected_sha256: Option<&str>,
+    expected_plugin_id: Option<&str>,
     mgr: &PluginRuntimeManager,
 ) -> Result<InstalledPluginDto, String> {
     let zip_bytes = fs::read(zip_path).map_err(|e| format!("无法读取插件包: {e}"))?;
@@ -577,6 +606,7 @@ fn install_from_zip_path(
         inspect_and_extract_zip(zip_path, &stage_dir)?;
         let pkg_root = find_extracted_manifest_root(&stage_dir)?;
         let manifest = read_manifest(&pkg_root)?;
+        verify_manifest_id_match(&manifest.id, expected_plugin_id)?;
         let _ = resolve_launch_command(&pkg_root, &manifest)?;
         mgr.stop_plugin(&manifest.id);
         let install_dir = plugins_root_dir()?.join(&manifest.id);
@@ -946,7 +976,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   Write-Output $dlg.FileName
 }
 "#;
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-STA", "-Command", script]);
         let out = cmd.output().map_err(|e| format!("打开文件选择框失败: {e}"))?;
@@ -968,7 +998,7 @@ pub fn import_local_plugin_zip_cmd(
     if !path.is_file() {
         return Err("指定的插件压缩包不存在".to_string());
     }
-    install_from_zip_path(&path, "local", false, None, &state.plugins)
+    install_from_zip_path(&path, "local", false, None, None, &state.plugins)
 }
 
 #[tauri::command]
@@ -1093,7 +1123,14 @@ pub fn install_registry_plugin_cmd(
         .as_nanos();
     let tmp_zip = std::env::temp_dir().join(format!("trailterm-dl-{plugin_id}-{nonce}.zip"));
     fs::write(&tmp_zip, &bytes).map_err(|e| format!("暂存插件包失败: {e}"))?;
-    let res = install_from_zip_path(&tmp_zip, "registry", false, Some(&pkg.sha256), &state.plugins);
+    let res = install_from_zip_path(
+        &tmp_zip,
+        "registry",
+        false,
+        Some(&pkg.sha256),
+        Some(&plugin_id),
+        &state.plugins,
+    );
     let _ = fs::remove_file(&tmp_zip);
     res
 }
@@ -1238,5 +1275,21 @@ mod tests {
             Some(Path::new("D:/public-repo")),
         );
         assert!(env_ro.iter().any(|(k, v)| k == "TRAILTERM_WORKSPACE" && v == "D:/public-repo"));
+    }
+
+    #[test]
+    fn https_url_and_manifest_id_checks_block_downgrade_and_spoofing() {
+        assert_eq!(
+            validate_https_download_url(" https://example.invalid/plugin.zip ").unwrap(),
+            "https://example.invalid/plugin.zip"
+        );
+        assert!(validate_https_download_url("http://example.invalid/plugin.zip").is_err());
+        assert!(validate_https_download_url("https://example.invalid/a b").is_err());
+        assert!(validate_https_download_url("https://example.invalid/\r\nx").is_err());
+        assert!(validate_https_download_url("file:///c:/evil.zip").is_err());
+
+        assert!(verify_manifest_id_match("trailterm-db", None).is_ok());
+        assert!(verify_manifest_id_match("trailterm-db", Some("trailterm-db")).is_ok());
+        assert!(verify_manifest_id_match("trailterm-db", Some("other-plugin")).is_err());
     }
 }

@@ -19,7 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const UI_HTML: &str = include_str!("ui.html");
+const APP_JS: &str = include_str!("app.js");
+const TERMINAL_DELIVERY_JS: &str = include_str!("../../shared/terminal-delivery.js");
+const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors http://tauri.localhost https://tauri.localhost http://127.0.0.1:1420; base-uri 'none'; form-action 'none'";
 const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
+const MAX_HTTP_HEADERS: usize = 64;
+const MAX_HEADER_LINE_BYTES: u64 = 8192;
 
 struct HttpRequest {
     method: String,
@@ -42,8 +47,16 @@ fn parse_query(qs: &str) -> HashMap<String, String> {
 fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, String> {
     let mut reader = BufReader::new(stream);
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).map_err(|e| e.to_string())? == 0 {
+    let n = reader
+        .by_ref()
+        .take(MAX_HEADER_LINE_BYTES + 1)
+        .read_line(&mut req_line)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
         return Err("empty".to_string());
+    }
+    if req_line.len() as u64 > MAX_HEADER_LINE_BYTES {
+        return Err("request line too long".to_string());
     }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -58,10 +71,23 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, String> {
     let mut headers = HashMap::new();
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        let read_n = reader
+            .by_ref()
+            .take(MAX_HEADER_LINE_BYTES + 1)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if read_n == 0 {
+            break;
+        }
+        if line.len() as u64 > MAX_HEADER_LINE_BYTES {
+            return Err("header line too long".to_string());
+        }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        if headers.len() >= MAX_HTTP_HEADERS {
+            return Err("too many headers".to_string());
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
@@ -87,6 +113,14 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, String> {
     })
 }
 
+fn is_origin_allowed(origin_hdr: Option<&str>, expected_host: &str) -> bool {
+    let expected_origin = format!("http://{expected_host}");
+    match origin_hdr {
+        None => true,
+        Some(origin) => origin.eq_ignore_ascii_case(&expected_origin),
+    }
+}
+
 fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let hdr = format!(
         "HTTP/1.1 {status}\r\n\
@@ -94,8 +128,9 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
          Content-Length: {}\r\n\
          Connection: close\r\n\
          Cache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         Content-Security-Policy: default-src 'self' 'unsafe-inline'; connect-src 'self'\r\n\r\n",
+         Content-Security-Policy: {CSP_HEADER}\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(hdr.as_bytes());
@@ -317,11 +352,19 @@ fn handle_client(mut stream: TcpStream, expected_host: &str, token: &str) {
             write_response(&mut stream, "401 Unauthorized", "text/plain; charset=utf-8", b"Unauthorized");
             return;
         }
-        let html = UI_HTML.replace("/* TERMINAL_DELIVERY */", include_str!("../../shared/terminal-delivery.js"));
-        write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
+        write_response(&mut stream, "200 OK", "text/html; charset=utf-8", UI_HTML.as_bytes());
+        return;
+    }
+    if req.method == "GET" && req.path == "/app.js" {
+        let js = APP_JS.replace("/* TERMINAL_DELIVERY */", TERMINAL_DELIVERY_JS);
+        write_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", js.as_bytes());
         return;
     }
     if req.path.starts_with("/api/") {
+        if !is_origin_allowed(req.headers.get("origin").map(String::as_str), expected_host) {
+            write_json(&mut stream, "403 Forbidden", &json!({ "error": "Forbidden origin" }));
+            return;
+        }
         let htok = req.headers.get("x-trailterm-token").map(String::as_str).unwrap_or("");
         if !constant_time_eq(htok, token) {
             write_json(&mut stream, "401 Unauthorized", &json!({ "error": "Unauthorized" }));
@@ -433,5 +476,20 @@ mod tests {
         let rows = sqlite_driver::browse_table(&conn, "items", 10, 0).unwrap();
         assert_eq!(rows.rows.len(), 2);
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn ui_csp_and_origin_guards_are_strict() {
+        assert!(UI_HTML.contains(r#"<script src="/app.js"></script>"#));
+        assert!(!UI_HTML.contains("HOST_ORIGINS"));
+        assert!(APP_JS.contains("esc(tbl.name)"));
+        assert!(CSP_HEADER.contains("script-src 'self'"));
+        assert!(CSP_HEADER.contains("frame-ancestors"));
+        assert!(!CSP_HEADER.contains("default-src 'self' 'unsafe-inline'"));
+        assert!(is_origin_allowed(None, "127.0.0.1:12345"));
+        assert!(is_origin_allowed(Some("http://127.0.0.1:12345"), "127.0.0.1:12345"));
+        assert!(is_origin_allowed(Some("HTTP://127.0.0.1:12345"), "127.0.0.1:12345"));
+        assert!(!is_origin_allowed(Some("https://evil.example"), "127.0.0.1:12345"));
+        assert!(!is_origin_allowed(Some("http://127.0.0.1:54321"), "127.0.0.1:12345"));
     }
 }

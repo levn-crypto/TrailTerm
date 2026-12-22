@@ -7,6 +7,7 @@ Compress-Archive -Path `
   (Join-Path $root "LICENSE"), `
   (Join-Path $root "plugin.json"), `
   (Join-Path $root "server.mjs"), `
+  (Join-Path $root "app.js"), `
   (Join-Path $root "index.html") `
   -DestinationPath $outZip -CompressionLevel Optimal
 

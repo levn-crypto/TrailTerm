@@ -571,6 +571,33 @@ fn temp_nonce() -> u128 {
         .as_nanos()
 }
 
+fn validate_api_base_url(base: &str) -> Result<String, String> {
+    let trimmed = base.trim();
+    if trimmed.is_empty() {
+        return Err("API Base URL is empty".to_string());
+    }
+    if trimmed.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0') || b.is_ascii_whitespace()) {
+        return Err("API Base URL contains illegal whitespace or control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("API Base URL must start with http:// or https://".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_curl_auth_config(runtime_key: &str) -> Result<String, String> {
+    if runtime_key.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        return Err("API key contains illegal control characters".to_string());
+    }
+    let mut cfg = String::from("header = \"Content-Type: application/json\"\n");
+    if !runtime_key.is_empty() {
+        let safe_key = runtime_key.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("header = \"Authorization: Bearer {safe_key}\"\n"));
+    }
+    Ok(cfg)
+}
+
 fn call_openai_compat_api(
     cfg: &StoredAiConfig,
     sys_prompt: &str,
@@ -578,7 +605,8 @@ fn call_openai_compat_api(
     max_tokens: u32,
     single_line: bool,
 ) -> Result<String, String> {
-    let url = resolve_chat_completions_url(&cfg.api_base_url);
+    let safe_base = validate_api_base_url(&cfg.api_base_url)?;
+    let url = resolve_chat_completions_url(&safe_base);
     let body = json!({
         "model": cfg.model,
         "temperature": 0.2,
@@ -589,32 +617,40 @@ fn call_openai_compat_api(
         ]
     });
     let nonce = temp_nonce();
-    let body_path = std::env::temp_dir().join(format!("ae-ai-body-{nonce}.json"));
-    fs::write(&body_path, body.to_string()).map_err(|e| e.to_string())?;
+    let body_path = std::env::temp_dir().join(format!("ae-ai-body-{}-{nonce}.json", std::process::id()));
+    let mut body_file = fs::File::create_new(&body_path).map_err(|e| e.to_string())?;
+    body_file.write_all(body.to_string().as_bytes()).map_err(|e| {
+        let _ = fs::remove_file(&body_path);
+        e.to_string()
+    })?;
+    drop(body_file);
     let runtime_key = resolve_runtime_api_key(cfg).inspect_err(|_| {
         let _ = fs::remove_file(&body_path);
     })?;
-    let mut curl_cfg = String::from("header = \"Content-Type: application/json\"\n");
-    if !runtime_key.is_empty() {
-        let safe_key = runtime_key.replace('\\', "\\\\").replace('"', "\\\"");
-        curl_cfg.push_str(&format!("header = \"Authorization: Bearer {safe_key}\"\n"));
-    }
+    let curl_cfg = build_curl_auth_config(&runtime_key).inspect_err(|_| {
+        let _ = fs::remove_file(&body_path);
+    })?;
 
     let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-sS",
         "--fail-with-body",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
         "--max-time",
         &API_TIMEOUT_SECS.to_string(),
         "-X",
         "POST",
-        &url,
         "-K",
         "-",
     ])
     .arg("--data-binary")
     .arg(format!("@{}", body_path.display()))
+    .arg("--")
+    .arg(&url)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
@@ -668,18 +704,122 @@ fn clean_output(raw: &str, single_line: bool) -> Option<String> {
     }
 }
 
-fn call_claude_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &str, single_line: bool) -> Result<String, String> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "claude", "-p", "--no-session-persistence", "--output-format", "text", "--tools", ""]);
-        c
-    } else {
-        let mut c = Command::new("claude");
-        c.args(["-p", "--no-session-persistence", "--output-format", "text", "--tools", ""]);
-        c
+fn validate_cli_model(model: &str) -> Result<Option<String>, String> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128 || trimmed.starts_with('-') {
+        return Err("Invalid CLI model name".to_string());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'@' | b'+'))
+    {
+        return Err("CLI model name contains unsupported characters".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+#[cfg(any(windows, test))]
+fn extract_npm_shim_script(cmd_path: &Path) -> Option<PathBuf> {
+    let content = fs::read_to_string(cmd_path).ok()?;
+    let parent = cmd_path.parent()?;
+    for raw_tok in content.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c| c == '"' || c == '\'');
+        let lower = tok.to_ascii_lowercase();
+        let Some(rel) = lower
+            .strip_prefix("%dp0%\\")
+            .or_else(|| lower.strip_prefix("%~dp0\\"))
+            .or_else(|| lower.strip_prefix("%~dp0"))
+            .map(|_| {
+                let start = lower.find("dp0").map(|i| i + 3).unwrap_or(0);
+                tok[start..].trim_start_matches(['%', '\\', '/'])
+            })
+        else {
+            continue;
+        };
+        let rel_lower = rel.to_ascii_lowercase();
+        if !(rel_lower.ends_with(".js") || rel_lower.ends_with(".mjs") || rel_lower.ends_with(".cjs")) {
+            continue;
+        }
+        let mut candidate = parent.to_path_buf();
+        if rel.split(['\\', '/']).any(|s| s == "..") {
+            continue;
+        }
+        for seg in rel.split(['\\', '/']).filter(|s| !s.is_empty()) {
+            candidate.push(seg);
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolve_cli_executable(bin: &str) -> Result<(PathBuf, Vec<String>, bool), String> {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return Err(format!("{bin} not found on PATH"));
     };
-    if !cli_model.trim().is_empty() {
-        cmd.args(["--model", cli_model.trim()]);
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    let exe_name = if bin.to_ascii_lowercase().ends_with(".exe") {
+        bin.to_string()
+    } else {
+        format!("{bin}.exe")
+    };
+    for dir in &dirs {
+        let cand = dir.join(&exe_name);
+        if cand.is_file() {
+            return Ok((cand, Vec::new(), false));
+        }
+    }
+    for ext in [".cmd", ".bat"] {
+        let shim_name = format!("{bin}{ext}");
+        for dir in &dirs {
+            let shim = dir.join(&shim_name);
+            if !shim.is_file() {
+                continue;
+            }
+            if let Some(script) = extract_npm_shim_script(&shim) {
+                let local_node = dir.join("node.exe");
+                let node_exe = if local_node.is_file() {
+                    Some(local_node)
+                } else {
+                    dirs.iter().map(|d| d.join("node.exe")).find(|p| p.is_file())
+                };
+                if let Some(node) = node_exe {
+                    return Ok((node, vec![script.to_string_lossy().into_owned()], false));
+                }
+            }
+            return Ok((shim, Vec::new(), true));
+        }
+    }
+    Err(format!("{bin} not found on PATH"))
+}
+
+#[cfg(not(windows))]
+fn resolve_cli_executable(bin: &str) -> Result<(PathBuf, Vec<String>, bool), String> {
+    Ok((PathBuf::from(bin), Vec::new(), false))
+}
+
+fn ensure_safe_argv_prompt(is_batch: bool, bin: &str) -> Result<(), String> {
+    if is_batch {
+        return Err(format!(
+            "{bin} resolves to a Windows batch shim (.cmd/.bat); refusing to pass untrusted repository diff via command-line arguments. Configure an API endpoint or install a native/Node CLI."
+        ));
+    }
+    Ok(())
+}
+
+fn call_claude_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &str, single_line: bool) -> Result<String, String> {
+    let model = validate_cli_model(cli_model)?;
+    let (program, prefix_args, _is_batch) = resolve_cli_executable("claude")?;
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args)
+        .args(["-p", "--no-session-persistence", "--output-format", "text", "--tools", ""]);
+    if let Some(m) = model.as_deref() {
+        cmd.args(["--model", m]);
     }
     if matches!(cli_effort, "low" | "medium" | "high") {
         cmd.args(["--effort", cli_effort]);
@@ -707,24 +847,16 @@ fn call_claude_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &
 }
 
 fn call_codex_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &str, single_line: bool) -> Result<String, String> {
+    let model = validate_cli_model(cli_model)?;
+    let (program, prefix_args, _is_batch) = resolve_cli_executable("codex")?;
     let out_path = std::env::temp_dir().join(format!("ae-codex-commit-{}.txt", temp_nonce()));
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args([
-            "/C", "codex", "exec", "--ephemeral", "--sandbox", "read-only",
-            "--skip-git-repo-check", "--color", "never",
-        ]);
-        c
-    } else {
-        let mut c = Command::new("codex");
-        c.args([
-            "exec", "--ephemeral", "--sandbox", "read-only",
-            "--skip-git-repo-check", "--color", "never",
-        ]);
-        c
-    };
-    if !cli_model.trim().is_empty() {
-        cmd.args(["-m", cli_model.trim()]);
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args).args([
+        "exec", "--ephemeral", "--sandbox", "read-only",
+        "--skip-git-repo-check", "--color", "never",
+    ]);
+    if let Some(m) = model.as_deref() {
+        cmd.args(["-m", m]);
     }
     if matches!(cli_effort, "low" | "medium" | "high" | "xhigh" | "max") {
         cmd.args(["-c", &format!("model_reasoning_effort=\"{cli_effort}\"")]);
@@ -764,15 +896,13 @@ fn call_agy_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line: boo
     } else {
         return Err("agy/gemini CLI not found on PATH".to_string());
     };
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", bin]);
-        c
-    } else {
-        Command::new(bin)
-    };
-    if !cli_model.trim().is_empty() {
-        cmd.args(["-m", cli_model.trim()]);
+    let model = validate_cli_model(cli_model)?;
+    let (program, prefix_args, is_batch) = resolve_cli_executable(bin)?;
+    ensure_safe_argv_prompt(is_batch, bin)?;
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args);
+    if let Some(m) = model.as_deref() {
+        cmd.args(["-m", m]);
     }
     cmd.args(["-p", full_prompt])
         .current_dir(cwd)
@@ -798,17 +928,13 @@ fn call_opencode_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line
     if !crate::agent_registry::is_binary_in_path_env("opencode") {
         return Err("opencode CLI not found on PATH".to_string());
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "opencode", "run"]);
-        c
-    } else {
-        let mut c = Command::new("opencode");
-        c.arg("run");
-        c
-    };
-    if !cli_model.trim().is_empty() {
-        cmd.args(["-m", cli_model.trim()]);
+    let model = validate_cli_model(cli_model)?;
+    let (program, prefix_args, is_batch) = resolve_cli_executable("opencode")?;
+    ensure_safe_argv_prompt(is_batch, "opencode")?;
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args).arg("run");
+    if let Some(m) = model.as_deref() {
+        cmd.args(["-m", m]);
     }
     cmd.arg(full_prompt)
         .current_dir(cwd)
@@ -834,17 +960,13 @@ fn call_pi_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line: bool
     if !crate::agent_registry::is_binary_in_path_env("pi") {
         return Err("pi CLI not found on PATH".to_string());
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "pi", "--no-tools"]);
-        c
-    } else {
-        let mut c = Command::new("pi");
-        c.arg("--no-tools");
-        c
-    };
-    if !cli_model.trim().is_empty() {
-        cmd.args(["--model", cli_model.trim()]);
+    let model = validate_cli_model(cli_model)?;
+    let (program, prefix_args, is_batch) = resolve_cli_executable("pi")?;
+    ensure_safe_argv_prompt(is_batch, "pi")?;
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args).arg("--no-tools");
+    if let Some(m) = model.as_deref() {
+        cmd.args(["--model", m]);
     }
     cmd.args(["-p", full_prompt])
         .current_dir(cwd)
@@ -889,6 +1011,21 @@ fn call_custom_prompt_cli(
             }
         })
         .collect();
+    #[cfg(windows)]
+    if used_placeholder {
+        let bin_lower = resolved[0].to_ascii_lowercase();
+        if bin_lower == "cmd"
+            || bin_lower == "cmd.exe"
+            || bin_lower.ends_with("\\cmd.exe")
+            || bin_lower.ends_with(".cmd")
+            || bin_lower.ends_with(".bat")
+        {
+            return Err(format!(
+                "Refusing to interpolate repository diff into Windows shell/batch command '{}'",
+                resolved[0]
+            ));
+        }
+    }
     let mut cmd = Command::new(&resolved[0]);
     cmd.args(&resolved[1..])
         .current_dir(cwd)
@@ -1197,6 +1334,59 @@ mod tests {
         assert_eq!(resolve_runtime_api_key(&retry).unwrap(), "sk-legacy-plaintext-1234");
         assert!(!fs::read_to_string(&cfg_file).unwrap().contains("sk-legacy-plaintext-1234"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn url_curl_and_cli_security_validators_reject_injection() {
+        assert_eq!(
+            validate_api_base_url(" https://api.example.invalid/v1 ").unwrap(),
+            "https://api.example.invalid/v1"
+        );
+        assert_eq!(
+            validate_api_base_url("http://localhost:11434/v1").unwrap(),
+            "http://localhost:11434/v1"
+        );
+        assert!(validate_api_base_url("file:///etc/passwd").is_err());
+        assert!(validate_api_base_url("https://api.example.invalid\r\nheader = x").is_err());
+        assert!(validate_api_base_url("https://api.example.invalid /v1").is_err());
+
+        let cfg = build_curl_auth_config(r#"sk-abc\"def"#).unwrap();
+        assert!(cfg.contains("Authorization: Bearer sk-abc\\\\\\\"def"));
+        assert!(build_curl_auth_config("sk-bad\nurl=http://evil").is_err());
+        assert!(build_curl_auth_config("sk-bad\r").is_err());
+        assert!(build_curl_auth_config("sk-bad\0").is_err());
+
+        assert_eq!(validate_cli_model("").unwrap(), None);
+        assert_eq!(
+            validate_cli_model("claude-3-7-sonnet:latest").unwrap().as_deref(),
+            Some("claude-3-7-sonnet:latest")
+        );
+        assert_eq!(
+            validate_cli_model("openai/gpt-5.1@2026+beta").unwrap().as_deref(),
+            Some("openai/gpt-5.1@2026+beta")
+        );
+        assert!(validate_cli_model("foo & calc").is_err());
+        assert!(validate_cli_model("foo|whoami").is_err());
+        assert!(validate_cli_model("-flag").is_err());
+        assert!(validate_cli_model("model\nnewline").is_err());
+
+        assert!(ensure_safe_argv_prompt(true, "agy").is_err());
+        assert!(ensure_safe_argv_prompt(false, "agy").is_ok());
+
+        let dir = std::env::temp_dir().join(format!("ae-shim-test-{}", temp_nonce()));
+        let pkg_dir = dir.join("node_modules").join("demo");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        let js_file = pkg_dir.join("cli.js");
+        fs::write(&js_file, "console.log('ok');\n").unwrap();
+        let cmd_file = dir.join("demo.cmd");
+        fs::write(
+            &cmd_file,
+            "@ECHO off\r\n\"%dp0%\\node.exe\" \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let extracted = extract_npm_shim_script(&cmd_file).unwrap();
+        assert_eq!(extracted.canonicalize().unwrap(), js_file.canonicalize().unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 }

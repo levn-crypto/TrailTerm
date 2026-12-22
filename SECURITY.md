@@ -23,7 +23,7 @@ The [Git exercise](README.md#try-a-change-in-five-minutes) needs no external AI 
 | AI actions / AI 整理与提交信息 | 选择 API 方式会把相关提示、摘要或差异发往配置的模型端点。选择 CLI 方式由对应客户端处理。先检查服务地址和所选资料。 |
 | Quota / 额度 | Codex 读取本机会话，Claude 可读取 statusLine 缓存，agy 调用 `agy usage --json`，外部命令可能联网。估算不代表账户余额。 |
 | Plugins / 插件 | 默认不提供在线源。保存的自定义 HTTPS 源仍有效，打开市场可能请求索引，安装时会访问包地址或镜像。通过「市场源 → 清除自定义源」停用。SHA-256 用于核对包内容，不能证明来源。插件在用户权限下运行，可能读取文件及联网。检查 `~/.trailterm/plugins` 和 `~/.trailterm/plugin-data` 中的本地数据。 |
-| Connections / 远程连接 | DB 查询发往所选数据库，SSH 命令与文件传输经过目标主机或 JumpServer。使用低权限测试账号。把表结构或输出交给 Agent 前再次脱敏。 |
+| Connections / 远程连接 | DB 查询发往所选数据库，SSH 命令与文件传输经过目标主机或 JumpServer。`trailterm-db` 当前对 MySQL / PostgreSQL / Redis 使用无 TLS 的明文 TCP，仅限本机、可信内网或经 SSH 隧道使用。使用低权限测试账号，把表结构或输出交给 Agent 前再次脱敏。 |
 | Git and tests / Git 与测试 | 远程 Git 操作联系配置的远端。pytest 会执行项目代码和依赖，可访问本机文件与网络。 |
 
 Treat native plugins, CLIs and tests as programs with your user privileges. Review data before sending it to model endpoints, remote hosts or the clipboard. An offline index does not make external tools offline.

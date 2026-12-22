@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_TOKEN = process.env.TRAILTERM_PLUGIN_TOKEN || "";
 const PLUGIN_ID = process.env.TRAILTERM_PLUGIN_ID || "hello-split";
 const INDEX_HTML = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const APP_JS = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 if (!PLUGIN_TOKEN) {
   console.error("Missing TRAILTERM_PLUGIN_TOKEN");
@@ -33,7 +34,9 @@ const server = http.createServer((req, res) => {
   const securityHeaders = {
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; connect-src 'self'",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy":
+      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors http://tauri.localhost https://tauri.localhost http://127.0.0.1:1420; base-uri 'none'; form-action 'none'",
   };
 
   if (req.method === "GET" && url.pathname === "/") {
@@ -47,7 +50,19 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/app.js") {
+    res.writeHead(200, { ...securityHeaders, "Content-Type": "application/javascript; charset=utf-8" });
+    res.end(APP_JS);
+    return;
+  }
+
   if (url.pathname.startsWith("/api/")) {
+    const expectedOrigin = `http://${expectedHost}`;
+    if (req.headers.origin && req.headers.origin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+      res.writeHead(403, { ...securityHeaders, "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "forbidden origin" }));
+      return;
+    }
     if (!safeEqual(req.headers["x-trailterm-token"], PLUGIN_TOKEN)) {
       res.writeHead(401, { ...securityHeaders, "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "unauthorized" }));

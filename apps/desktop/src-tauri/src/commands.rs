@@ -25,10 +25,45 @@ impl ScratchFileAccess {
     fn resolve(&self, _workspace_id: &str, relative_path: &str) -> Result<PathBuf, DomainError> {
         let rel = validate_relative_path(relative_path)?;
         let mut out = self.root.clone();
+        let mut deepest_existing = self.root.clone();
+        let check_bounds = self.root.exists();
         for seg in rel.split('/') {
             out.push(seg);
+            if check_bounds {
+                match fs::symlink_metadata(&out) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(DomainError::new(
+                                ErrorCode::PermissionDenied,
+                                "path contains symlink, access denied",
+                            ));
+                        }
+                        deepest_existing = out.clone();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) => {
+                        return Err(DomainError::new(ErrorCode::StorageError, e.to_string()));
+                    }
+                }
+            }
         }
-        Ok(out)
+        if check_bounds {
+            let canon_root = fs::canonicalize(&self.root)
+                .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()))?;
+            let canon_ancestor = fs::canonicalize(&deepest_existing)
+                .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()))?;
+            if !canon_ancestor.starts_with(&canon_root) {
+                return Err(DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    "path escapes workspace root",
+                ));
+            }
+        }
+        let mut full = self.root.clone();
+        for seg in rel.split('/') {
+            full.push(seg);
+        }
+        Ok(full)
     }
 }
 

@@ -6,14 +6,12 @@ import { deliverPluginText } from "../src/features/terminal/pluginDelivery.ts";
 
 const plugin = path => readFileSync(new URL("../../../plugins/" + path, import.meta.url), "utf8");
 const client = plugin("shared/terminal-delivery.js");
-const html = plugin("trailterm-db/src/ui.html");
+const dbApp = plugin("trailterm-db/src/app.js");
 
 test("all three embedded plugin scripts parse with the shared delivery bridge", () => {
-  for (const name of ["ssh", "jumpserver"]) {
+  for (const name of ["db", "ssh", "jumpserver"]) {
     new vm.Script(client + "\n" + plugin("trailterm-" + name + "/src/app.js"));
   }
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  new vm.Script(script.replace("/* TERMINAL_DELIVERY */", () => client));
 });
 
 test("host refuses bad inserts and only confirms completed PTY writes", async () => {
@@ -57,7 +55,7 @@ test("plugin ignores wrong and stale receipts, times out without resending", () 
 });
 
 test("DB keeps full DDL and final constraint across old and new limits", async () => {
-  const source = html.slice(html.indexOf("async function sendSchemaToTerminal"), html.indexOf("function renderGrid"));
+  const source = dbApp.slice(dbApp.indexOf("async function sendSchemaToTerminal"), dbApp.indexOf("function renderGrid"));
   for (const length of [3899, 3900, 3901, 4096, 4097, 12000]) {
     const ddl = "DEFAULT '中  文' 😀".padEnd(length - 10, "x") + " UNIQUE(k)";
     assert.equal(ddl.length, length);

@@ -27,6 +27,57 @@ fn resolve_base_url(conn: &StoredConnection) -> Result<String, String> {
     Ok(raw)
 }
 
+fn validate_url_segment<'a>(seg: &'a str, label: &str) -> Result<&'a str, String> {
+    if seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.contains("..")
+        || seg.bytes().any(|b| matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b'\r' | b'\n' | b'\0') || b < 0x20)
+    {
+        return Err(format!("无效的{label}"));
+    }
+    Ok(seg)
+}
+
+fn escape_curl_config_value(val: &str) -> String {
+    val.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn build_curl_config(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    has_body: bool,
+) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("向量数据库地址必须以 http:// 或 https:// 开头".to_string());
+    }
+    if url.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0') || b < 0x20) {
+        return Err("向量数据库地址包含非法控制字符".to_string());
+    }
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_config_value(url)));
+    cfg.push_str(&format!("request = \"{}\"\n", escape_curl_config_value(method)));
+    cfg.push_str("proto = \"=http,https\"\n");
+    cfg.push_str("proto-redir = \"=http,https\"\n");
+    cfg.push_str("max-time = 15\n");
+    cfg.push_str("max-filesize = 16777216\n");
+    cfg.push_str("silent\nshow-error\n");
+    for (k, v) in headers {
+        if k.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0') || b < 0x20)
+            || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0') || b < 0x20)
+        {
+            return Err("请求头包含非法控制字符".to_string());
+        }
+        cfg.push_str(&format!("header = \"{}: {}\"\n", k, escape_curl_config_value(v)));
+    }
+    if has_body {
+        cfg.push_str("header = \"Content-Type: application/json\"\n");
+    }
+    Ok(cfg)
+}
+
 fn http_json(
     method: &str,
     url: &str,
@@ -34,20 +85,8 @@ fn http_json(
     body: Option<&Value>,
 ) -> Result<Value, String> {
     let curl = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
-    let mut cfg = String::new();
-    cfg.push_str(&format!("url = \"{}\"\n", url.replace('\\', "\\\\").replace('"', "\\\"")));
-    cfg.push_str(&format!("request = \"{method}\"\n"));
-    cfg.push_str("max-time = 15\n");
-    cfg.push_str("max-filesize = 16777216\n");
-    cfg.push_str("silent\nshow-error\n");
-    for (k, v) in headers {
-        let clean_v = v.replace(['\r', '\n'], "");
-        cfg.push_str(&format!("header = \"{k}: {}\"\n", clean_v.replace('"', "\\\"")));
-    }
     let body_str = body.map(|b| b.to_string());
-    if body_str.is_some() {
-        cfg.push_str("header = \"Content-Type: application/json\"\n");
-    }
+    let cfg = build_curl_config(method, url, headers, body_str.is_some())?;
 
     let mut cmd = Command::new(curl);
     configure_hidden_command(&mut cmd);
@@ -135,7 +174,8 @@ pub fn list_collections(
                 .unwrap_or_default();
             let mut out = Vec::with_capacity(names.len());
             for name in names.into_iter().take(100) {
-                let info = http_json("GET", &format!("{base}/collections/{name}"), &headers, None).ok();
+                let Ok(safe_name) = validate_url_segment(&name, "集合名") else { continue };
+                let info = http_json("GET", &format!("{base}/collections/{safe_name}"), &headers, None).ok();
                 let res = info.as_ref().map(|v| &v["result"]);
                 let vecs = res.map(|r| &r["config"]["params"]["vectors"]);
                 let dim = vecs
@@ -200,7 +240,10 @@ pub fn list_collections(
         }
         DbEngine::Chroma => {
             let tenant = "default_tenant";
-            let db = if conn.database.is_empty() { "default_database" } else { &conn.database };
+            let db = validate_url_segment(
+                if conn.database.is_empty() { "default_database" } else { &conn.database },
+                "数据库名",
+            )?;
             let v2_url = format!("{base}/api/v2/tenants/{tenant}/databases/{db}/collections");
             let list = http_json("GET", &v2_url, &headers, None)
                 .or_else(|_| http_json("GET", &format!("{base}/api/v1/collections"), &headers, None))?;
@@ -245,9 +288,10 @@ pub fn browse_points(
     let lim = limit.clamp(1, 100);
     match conn.engine {
         DbEngine::Qdrant => {
+            let safe_col = validate_url_segment(collection, "集合名")?;
             let resp = http_json(
                 "POST",
-                &format!("{base}/collections/{collection}/points/scroll"),
+                &format!("{base}/collections/{safe_col}/points/scroll"),
                 &headers,
                 Some(&json!({ "limit": lim, "with_payload": true, "with_vector": true })),
             )?;
@@ -306,8 +350,11 @@ pub fn browse_points(
                 .collect())
         }
         DbEngine::Chroma => {
-            let cid = extract_chroma_id(collection);
-            let db = if conn.database.is_empty() { "default_database" } else { &conn.database };
+            let cid = validate_url_segment(extract_chroma_id(collection), "集合 ID")?;
+            let db = validate_url_segment(
+                if conn.database.is_empty() { "default_database" } else { &conn.database },
+                "数据库名",
+            )?;
             let body = json!({ "limit": lim, "include": ["metadatas", "documents", "embeddings"] });
             let resp = http_json(
                 "POST",
@@ -358,9 +405,10 @@ pub fn search_similar(
     let lim = limit.clamp(1, 100);
     match conn.engine {
         DbEngine::Qdrant => {
+            let safe_col = validate_url_segment(collection, "集合名")?;
             let resp = http_json(
                 "POST",
-                &format!("{base}/collections/{collection}/points/search"),
+                &format!("{base}/collections/{safe_col}/points/search"),
                 &headers,
                 Some(&json!({ "vector": vector, "limit": lim, "with_payload": true })),
             )?;
@@ -397,8 +445,11 @@ pub fn search_similar(
                 .collect())
         }
         DbEngine::Chroma => {
-            let cid = extract_chroma_id(collection);
-            let db = if conn.database.is_empty() { "default_database" } else { &conn.database };
+            let cid = validate_url_segment(extract_chroma_id(collection), "集合 ID")?;
+            let db = validate_url_segment(
+                if conn.database.is_empty() { "default_database" } else { &conn.database },
+                "数据库名",
+            )?;
             let body = json!({ "query_embeddings": [vector], "n_results": lim, "include": ["metadatas", "documents", "distances"] });
             let resp = http_json(
                 "POST",
@@ -427,5 +478,33 @@ pub fn search_similar(
                 .collect())
         }
         _ => Err("不支持的向量数据库引擎".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_segments_and_curl_config_reject_injection() {
+        assert_eq!(validate_url_segment("docs_v1", "集合名").unwrap(), "docs_v1");
+        assert!(validate_url_segment("../admin", "集合名").is_err());
+        assert!(validate_url_segment("a/b", "集合名").is_err());
+        assert!(validate_url_segment("a?x=1", "集合名").is_err());
+        assert!(validate_url_segment("a\r\nb", "集合名").is_err());
+
+        let cfg = build_curl_config(
+            "POST",
+            "https://vec.example.invalid/collections",
+            &[("api-key", r#"k\"v"#.to_string())],
+            true,
+        )
+        .unwrap();
+        assert!(cfg.contains("proto = \"=http,https\""));
+        assert!(cfg.contains("proto-redir = \"=http,https\""));
+        assert!(cfg.contains(r#"header = "api-key: k\\\"v""#));
+        assert!(build_curl_config("GET", "file:///etc/passwd", &[], false).is_err());
+        assert!(build_curl_config("GET", "http://127.0.0.1:6333\r\nheader = x: y", &[], false).is_err());
+        assert!(build_curl_config("GET", "http://127.0.0.1:6333", &[("api-key", "a\nb".into())], false).is_err());
     }
 }

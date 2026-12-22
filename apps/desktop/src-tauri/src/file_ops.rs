@@ -30,13 +30,58 @@ fn resolve_safe_path(root: &Path, relative_path: &str) -> Result<(String, PathBu
     Ok((rel, target))
 }
 
+fn ensure_within_workspace_no_symlinks(
+    root: &Path,
+    relative_path: &str,
+) -> Result<(String, PathBuf), String> {
+    let (rel, target) = resolve_safe_path(root, relative_path)?;
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()).to_envelope_json())?;
+    let mut cursor = root.to_path_buf();
+    let mut deepest_existing = root.to_path_buf();
+    for seg in rel.split('/') {
+        cursor.push(seg);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(DomainError::new(
+                        ErrorCode::PermissionDenied,
+                        "路径包含符号链接，拒绝越界操作",
+                    )
+                    .to_envelope_json());
+                }
+                deepest_existing = cursor.clone();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(DomainError::new(ErrorCode::StorageError, e.to_string()).to_envelope_json());
+            }
+        }
+    }
+    let canon_ancestor = fs::canonicalize(&deepest_existing)
+        .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()).to_envelope_json())?;
+    if !canon_ancestor.starts_with(&canon_root) {
+        return Err(
+            DomainError::new(ErrorCode::PermissionDenied, "路径越出工作区根目录").to_envelope_json(),
+        );
+    }
+    Ok((rel, target))
+}
+
+#[cfg(windows)]
+fn system_powershell() -> Result<PathBuf, DomainError> {
+    let root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| DomainError::new(ErrorCode::StorageError, "SystemRoot missing"))?;
+    Ok(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+}
+
 #[tauri::command]
 pub fn create_workspace_file(
     state: tauri::State<'_, HostState>,
     relative_path: String,
 ) -> Result<Value, String> {
     let (_, root, _) = state.active_workspace();
-    let (rel, target) = resolve_safe_path(&root, &relative_path)?;
+    let (rel, target) = ensure_within_workspace_no_symlinks(&root, &relative_path)?;
     if target.exists() {
         return Err(
             DomainError::new(ErrorCode::Conflict, format!("文件已存在：'{rel}'")).to_envelope_json(),
@@ -57,7 +102,7 @@ pub fn create_workspace_dir(
     relative_path: String,
 ) -> Result<Value, String> {
     let (_, root, _) = state.active_workspace();
-    let (rel, target) = resolve_safe_path(&root, &relative_path)?;
+    let (rel, target) = ensure_within_workspace_no_symlinks(&root, &relative_path)?;
     if target.exists() {
         return Err(
             DomainError::new(ErrorCode::Conflict, format!("目录已存在：'{rel}'")).to_envelope_json(),
@@ -75,8 +120,8 @@ pub fn rename_workspace_path(
     new_relative_path: String,
 ) -> Result<Value, String> {
     let (_, root, _) = state.active_workspace();
-    let (old_rel, old_target) = resolve_safe_path(&root, &old_relative_path)?;
-    let (new_rel, new_target) = resolve_safe_path(&root, &new_relative_path)?;
+    let (old_rel, old_target) = ensure_within_workspace_no_symlinks(&root, &old_relative_path)?;
+    let (new_rel, new_target) = ensure_within_workspace_no_symlinks(&root, &new_relative_path)?;
     if !old_target.exists() {
         return Err(
             DomainError::new(ErrorCode::NotFound, format!("源路径不存在：'{old_rel}'")).to_envelope_json(),
@@ -125,7 +170,7 @@ pub(crate) fn move_to_os_trash(target: &Path) -> Result<(), DomainError> {
             "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') ",
             "} else { throw 'Target path not found' }"
         );
-        let out = Command::new("powershell.exe")
+        let out = Command::new(system_powershell()?)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AE_TRASH_TARGET", &clean_path)
             .creation_flags(CREATE_NO_WINDOW)
@@ -236,7 +281,7 @@ pub fn reveal_in_file_manager(
     relative_path: String,
 ) -> Result<(), String> {
     let (_, root, _) = state.active_workspace();
-    let (_, target) = resolve_safe_path(&root, &relative_path)?;
+    let (_, target) = ensure_within_workspace_no_symlinks(&root, &relative_path)?;
     if !target.exists() {
         return Err(
             DomainError::new(ErrorCode::NotFound, format!("路径不存在：'{relative_path}'")).to_envelope_json(),
@@ -428,5 +473,32 @@ mod tests {
         let missing = std::env::temp_dir().join("ae-definitely-does-not-exist-982341.txt");
         let err = move_to_os_trash(&missing).expect_err("missing path must fail");
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn ensure_within_workspace_no_symlinks_accepts_nested_and_rejects_unsafe() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("tt-fileops-bounds-{nonce}"));
+        let outside = std::env::temp_dir().join(format!("tt-fileops-outside-{nonce}"));
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        assert!(ensure_within_workspace_no_symlinks(&root, "pkg/new_file.py").is_ok());
+        assert!(ensure_within_workspace_no_symlinks(&root, "../escape.py").is_err());
+        assert!(ensure_within_workspace_no_symlinks(&root, ".env").is_err());
+        assert!(ensure_within_workspace_no_symlinks(&root, ".git/config").is_err());
+
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, root.join("linkdir")).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, root.join("linkdir")).is_ok();
+        if linked {
+            assert!(ensure_within_workspace_no_symlinks(&root, "linkdir/evil.txt").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

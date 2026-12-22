@@ -11,9 +11,10 @@ Ultra-lightweight standalone database & vector DB split-pane plugin for TrailTer
 ## Security Highlights
 
 - `#![forbid(unsafe_code)]`, single standalone binary, zero external runtime dependencies.
-- Loopback-only (`127.0.0.1:0`), strict `Host` validation (anti-DNS-rebinding), constant-time 256-bit token authentication, strict CSP.
-- Connection passwords & API keys are encrypted with Windows DPAPI (`CurrentUser`) in `~/.trailterm/plugin-data/trailterm-db/connections.json` and are never returned to the browser UI in plaintext.
-- Backend-enforced **Read-Only Mode** (on by default) and **High-Risk Operation Confirmation** (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, Redis `FLUSHALL`/`DEL`, etc.).
+- Loopback-only (`127.0.0.1:0`), strict `Host` and `Origin` validation (anti-DNS-rebinding), constant-time 256-bit token authentication, strict CSP (`script-src 'self'`, `frame-ancestors`, externalized `/app.js`).
+- Connection passwords & API keys are encrypted with Windows DPAPI (`CurrentUser`, purpose-bound entropy, `dpapi2:` format; legacy `dpapi:` remains readable) in `~/.trailterm/plugin-data/trailterm-db/connections.json` and are never returned to the browser UI in plaintext. Non-Windows platforms refuse plaintext password persistence.
+- **No TLS/SSL yet for MySQL / PostgreSQL / Redis**: database connections currently use plain TCP. Use only on localhost, trusted private networks, or through an SSH tunnel.
+- **Read-Only Mode** (on by default) and **High-Risk Operation Confirmation** (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, Redis `FLUSHALL`/`DEL`, etc.) are client-side guards and do not replace a least-privilege database user.
 - "发结构给终端" sends only sanitized schema / collection metadata to the adjacent terminal (never credentials or raw rows).
 
 ## Build & Package

@@ -114,13 +114,13 @@ test("keyboard tab navigation wraps around and supports Home/End", () => {
 test("terminal tabs show directory name without pwsh prefix, disambiguate duplicates, and keep custom renames", () => {
   const sessions = [
     { sessionId: "s1", workspaceId: "wsA", title: "pwsh #1", cwd: "D:\\ExampleRepo", state: "running" },
-    { sessionId: "s2", workspaceId: "wsB", title: "pwsh #2", cwd: "D:\\wvp-GB28181-pro", state: "running" },
+    { sessionId: "s2", workspaceId: "wsB", title: "pwsh #2", cwd: "D:\\media-gateway-demo", state: "running" },
     { sessionId: "s3", workspaceId: "wsA", title: "pwsh #3", cwd: "D:\\ExampleRepo", state: "idle" },
     { sessionId: "s4", workspaceId: "wsA", title: "backend-api", cwd: "D:\\ExampleRepo", state: "running" },
   ];
   const labels = buildTerminalTabLabels(sessions);
   assert.equal(labels.get("s1"), "ExampleRepo");
-  assert.equal(labels.get("s2"), "wvp-GB28181-pro");
+  assert.equal(labels.get("s2"), "media-gateway-demo");
   assert.equal(labels.get("s3"), "ExampleRepo #2");
   assert.equal(labels.get("s4"), "backend-api");
 });
@@ -129,10 +129,10 @@ test("switching workspaces reuses an existing live session and skips exited ones
   const sessions = [
     { sessionId: "s1", workspaceId: "wsA", title: "pwsh #1", cwd: "D:\\ExampleRepo", state: "exited" },
     { sessionId: "s2", workspaceId: "wsA", title: "pwsh #2", cwd: "D:\\ExampleRepo", state: "running" },
-    { sessionId: "s3", workspaceId: "wsB", title: "pwsh #3", cwd: "D:\\wvp", state: "idle" },
+    { sessionId: "s3", workspaceId: "wsB", title: "pwsh #3", cwd: "D:\\other-repo", state: "idle" },
   ];
   assert.equal(findLiveWorkspaceSession(sessions, "wsA", "d:/examplerepo"), "s2");
-  assert.equal(findLiveWorkspaceSession(sessions, "wsB", "d:/wvp"), "s3");
+  assert.equal(findLiveWorkspaceSession(sessions, "wsB", "d:/other-repo"), "s3");
   assert.equal(findLiveWorkspaceSession(sessions, "wsC", "d:/other"), null);
   assert.equal(findLiveWorkspaceSession(sessions, "wsA", "d:/examplerepo", "s1"), "s2");
 });
