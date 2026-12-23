@@ -53,6 +53,7 @@ struct PtyStatePayload {
     elapsed_ms: u64,
 }
 
+#[cfg(windows)]
 fn find_in_path(exe: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {

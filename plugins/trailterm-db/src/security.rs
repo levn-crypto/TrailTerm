@@ -1,8 +1,11 @@
 use crate::models::{SaveConnectionReq, StoredConnection};
 use std::fs;
+#[cfg(any(windows, target_os = "macos"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(any(windows, target_os = "macos"))]
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn constant_time_eq(a: &str, b: &str) -> bool {

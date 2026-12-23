@@ -60,6 +60,7 @@ impl StoredAiConfig {
     }
 }
 
+#[cfg(windows)]
 fn b64_encode(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
@@ -76,6 +77,7 @@ fn b64_encode(input: &[u8]) -> String {
     out
 }
 
+#[cfg(windows)]
 fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !bytes.len().is_multiple_of(4) {

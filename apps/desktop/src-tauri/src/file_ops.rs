@@ -141,6 +141,7 @@ pub fn rename_workspace_path(
     Ok(json!({ "oldPath": old_rel, "newPath": new_rel }))
 }
 
+#[cfg(windows)]
 fn strip_win_verbatim(p: &Path) -> String {
     let raw = p.display().to_string();
     raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
