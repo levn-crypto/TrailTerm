@@ -499,7 +499,7 @@ mod tests {
 
     fn make_temp_repo(tag: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("ae-arch-summary-{tag}-{}-{nanos}", std::process::id()));
+        let dir = crate::test_temp_dir().join(format!("ae-arch-summary-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(dir.join("app")).unwrap();
         fs::create_dir_all(dir.join("secrets")).unwrap();
         fs::write(

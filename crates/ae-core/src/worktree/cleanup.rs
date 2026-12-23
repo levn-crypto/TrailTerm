@@ -241,7 +241,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let sandbox = std::env::temp_dir().join(format!("ae-cleanup-{}-{id}", std::process::id()));
+        let sandbox = crate::test_temp_dir().join(format!("ae-cleanup-{}-{id}", std::process::id()));
         let main = sandbox.join("main");
         fs::create_dir_all(&main).unwrap();
         local_git(&main, &["init", "-q", "-b", "main"]).unwrap();

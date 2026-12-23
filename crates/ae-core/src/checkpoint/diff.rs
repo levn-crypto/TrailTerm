@@ -290,7 +290,7 @@ mod tests {
 
     fn make_temp_dir(tag: &str) -> std::path::PathBuf {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("ae-cp-{tag}-{nonce}"));
+        let dir = crate::test_temp_dir().join(format!("ae-cp-{tag}-{nonce}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

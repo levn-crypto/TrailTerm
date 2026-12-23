@@ -442,7 +442,7 @@ fn supplemental_cases_identity_unicode_delete_move_malformed_and_storage_roundtr
     assert!(!inv.edges.iter().any(|e| e.source_identity == dyn_fn.identity_id && e.relation_type == "CALLS"));
 
     // 2. telemetry unicode_case.py (UTF-8 + emoji + CRLF), delete/move, malformed_python
-    let tmp = std::env::temp_dir().join(format!("ae_py_supp_test_{}", std::process::id()));
+    let tmp = crate::test_temp_dir().join(format!("ae_py_supp_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let tel_opts = PythonIndexOptions {
         workspace_id: "ws-tel".to_string(),

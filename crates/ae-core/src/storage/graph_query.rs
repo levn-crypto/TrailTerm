@@ -777,7 +777,7 @@ mod tests {
 
     fn temp_ws(tag: &str) -> PathBuf {
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("aeditor-gq-{tag}-{}-{id}", std::process::id()));
+        let dir = crate::test_temp_dir().join(format!("aeditor-gq-{tag}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("pkg")).unwrap();
         fs::create_dir_all(dir.join("tests")).unwrap();

@@ -537,7 +537,8 @@ mod tests {
     #[test]
     fn symmetric_link_unlink_disambiguation_and_max_limit() {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("ae-linked-{}-{nanos}", std::process::id()));
+        let base = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("ae-linked-{}-{nanos}", std::process::id()));
         let dir_fe = base.join("frontend/app");
         let dir_be = base.join("backend/app");
         let dir_cli = base.join("mobile-client");

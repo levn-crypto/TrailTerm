@@ -360,9 +360,15 @@ fn init_native_db(
 mod tests {
     use super::*;
 
+    fn test_root(label: &str) -> PathBuf {
+        // SQLite NOFOLLOW rejects the /var symlink in the macOS temp path.
+        std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("ae-{label}-{}", std::process::id()))
+    }
+
     #[test]
     fn opens_a_typescript_workspace_and_preserves_head_on_broken_edits() {
-        let root = std::env::temp_dir().join(format!("ae-ts-desktop-{}", std::process::id()));
+        let root = test_root("ts-desktop");
         fs::create_dir_all(&root).unwrap();
         let db_path = root.join("graph.sqlite");
         fs::write(root.join("tsconfig.json"), "{}").unwrap();
@@ -393,7 +399,7 @@ mod tests {
 
     #[test]
     fn publishes_java_edits_and_recovers_a_usable_snapshot_on_reopen() {
-        let root = std::env::temp_dir().join(format!("ae-java-desktop-{}", std::process::id()));
+        let root = test_root("java-desktop");
         let path = "src/main/java/demo/UserService.java";
         fs::create_dir_all(root.join("src/main/java/demo")).unwrap();
         fs::write(root.join("pom.xml"), "<project />").unwrap();
@@ -417,7 +423,7 @@ mod tests {
 
     #[test]
     fn reopens_a_python_only_head_with_nested_script_and_java_projects() {
-        let root = std::env::temp_dir().join(format!("ae-monorepo-reopen-{}", std::process::id()));
+        let root = test_root("monorepo-reopen");
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("legacy.py"), "def ready(): return True\n").unwrap();
         let db_path = root.join("graph.sqlite");
@@ -460,7 +466,7 @@ mod tests {
 
     #[test]
     fn open_fast_defers_full_parse_and_offline_refresh_publishes_snapshot() {
-        let root = std::env::temp_dir().join(format!("ae-fast-open-{}", std::process::id()));
+        let root = test_root("fast-open");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src/main/java/demo")).unwrap();
         fs::write(root.join("pom.xml"), "<project />").unwrap();
@@ -489,7 +495,7 @@ mod tests {
 
     #[test]
     fn partial_initial_publish_tolerates_single_broken_file_while_blocking_broken_dirty_edits() {
-        let root = std::env::temp_dir().join(format!("ae-partial-init-{}", std::process::id()));
+        let root = test_root("partial-init");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/good.ts"), "export function ok() { return 1; }\n").unwrap();

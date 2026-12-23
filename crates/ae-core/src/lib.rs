@@ -18,3 +18,10 @@ pub mod snapshot;
 pub mod storage;
 pub mod typescript;
 pub mod worktree;
+
+// macOS exposes TMPDIR through /var -> /private/var. Use the physical
+// parent for SQLite NOFOLLOW and for comparisons with Git worktree paths.
+#[cfg(test)]
+fn test_temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir().canonicalize().expect("resolve test temp directory")
+}

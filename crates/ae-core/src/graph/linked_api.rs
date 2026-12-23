@@ -566,7 +566,7 @@ mod tests {
     #[test]
     fn federates_cross_repo_frontend_fetch_to_backend_endpoint_chain_and_impact() {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("ae-linked-api-{}-{nanos}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("ae-linked-api-{}-{nanos}", std::process::id()));
         let api_dir = base.join("api-server");
         let web_dir = base.join("web-frontend");
         fs::create_dir_all(api_dir.join("app")).unwrap();

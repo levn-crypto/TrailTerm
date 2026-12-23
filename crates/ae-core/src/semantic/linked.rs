@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(tool_schemas_json().as_array().unwrap().len(), 12);
 
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("ae-linked-mcp-{}-{nanos}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("ae-linked-mcp-{}-{nanos}", std::process::id()));
         let web_dir = base.join("web");
         let api_dir = base.join("api-server");
         let flutter_dir = base.join("flutter-app");
