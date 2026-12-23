@@ -473,6 +473,8 @@ impl PtyManager {
             .map_err(|e| format!("Failed to allocate PTY: {e}"))?;
 
         let mut cmd = CommandBuilder::new(&shell_exe);
+        #[cfg(unix)]
+        cmd.env("PATH", crate::unix_cli::child_path());
         let workspace_root = binding.root.canonicalize().map_err(|e| e.to_string())?;
         for arg in &shell_args {
             cmd.arg(arg);
@@ -1023,6 +1025,7 @@ pub async fn resolve_file_link(
                 let path = file_links::external_path(
                     &source_root, &launch_dir, cwd_hint.as_deref(), &raw_path,
                 )?;
+                #[cfg(windows)]
                 file_links::require_local_volume(&path)?;
                 file_links::read_external(&path).map(Raw)
             }

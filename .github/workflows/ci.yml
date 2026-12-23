@@ -120,7 +120,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libxdo-dev
+            librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev dbus-daemon gnome-keyring
 
       - name: Verify native toolchain from rust-toolchain.toml
         run: |
@@ -143,6 +143,23 @@ jobs:
       - name: Test workspace even if Clippy failed
         if: "!cancelled() && steps.clippy.outcome != 'skipped'"
         run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Exercise native credential storage with synthetic secrets
+        shell: bash
+        run: |
+          tests=(cargo test --workspace --locked --no-fail-fast native_keyring_ -- --ignored --test-threads=1)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- bash -ec '
+              printf %s "$RANDOM-$RANDOM-$RANDOM" | gnome-keyring-daemon --unlock --components=secrets
+              gnome-keyring-daemon --start --components=secrets
+              exec "$@"
+            ' bash "${tests[@]}"
+          else
+            "${tests[@]}"
+          fi
+
+      - name: Check native DB plugin dependency notices
+        run: python3 scripts/third_party.py trailterm-db target/db-notices
 
   verify-release-smoke:
     name: Release Build & Smoke (tags / manual)

@@ -68,7 +68,7 @@ pub(super) fn validate_drop_path(raw: &str) -> Result<(), &'static str> {
 }
 
 // Normalize untrusted terminal text before probing any path.
-// Only ordinary local drive paths qualify. Never turn a blocked in-repo
+// Only ordinary local absolute paths qualify. Never turn a blocked in-repo
 // symlink or an invalid workspace path into an external-file fallback.
 pub(super) fn external_path(
     root: &Path,
@@ -76,6 +76,10 @@ pub(super) fn external_path(
     cwd_hint: Option<&str>,
     raw: &str,
 ) -> Result<PathBuf, &'static str> {
+    #[cfg(unix)]
+    if raw.contains('\\') || raw.starts_with("//") || raw.trim() != raw {
+        return Err("outside");
+    }
     let path = raw.trim().replace('\\', "/");
     let absolute = if Path::new(&path).is_absolute() {
         path
@@ -84,7 +88,11 @@ pub(super) fn external_path(
             return Err("outside");
         }
         let cwd = cwd_hint.map(str::to_owned).unwrap_or_else(|| display_path(Path::new(launch_dir)));
-        format!("{}/{path}", cwd.replace('\\', "/"))
+        #[cfg(unix)]
+        if !cwd.starts_with('/') || cwd.starts_with("//") || cwd.contains('\\') {
+            return Err("outside");
+        }
+        format!("{}/{path}", cwd.replace('\\', "/").trim_end_matches('/'))
     };
     if absolute.len() > 1024 || absolute.chars().any(|c| {
         c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | '\u{200b}'..='\u{200f}'
@@ -92,26 +100,40 @@ pub(super) fn external_path(
     }) {
         return Err("outside");
     }
-    let drive = absolute.get(..3).filter(|d| d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(":/"))
-        .ok_or("outside")?;
+    #[cfg(windows)]
+    let (base, relative) = {
+        let drive = absolute.get(..3).filter(|d| d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(":/"))
+            .ok_or("outside")?;
+        (PathBuf::from(drive.replace('/', "\\")), &absolute[3..])
+    };
+    #[cfg(unix)]
+    let (base, relative) = (PathBuf::from("/"), absolute.strip_prefix('/').ok_or("outside")?);
     let mut parts = PathBuf::new();
-    append_local(&mut parts, &absolute[3..])?;
+    append_local(&mut parts, relative)?;
     if parts.as_os_str().is_empty() { return Err("outside"); }
     for part in &parts {
         let name = part.to_string_lossy().to_ascii_lowercase();
-        if matches!(name.as_str(), ".ssh" | ".aws" | ".gnupg" | ".azure" | ".kube" | ".git-credentials") {
+        if matches!(name.as_str(), ".ssh" | ".aws" | ".gnupg" | ".azure" | ".kube" | ".git-credentials"
+            | ".docker" | "ai-commit-config.json") {
             return Err("sensitive");
         }
-        let stem = name.split('.').next().unwrap_or_default().trim_end();
-        if matches!(stem, "con" | "nul" | "aux" | "prn" | "conin$" | "conout$")
-            || (stem.starts_with("com") || stem.starts_with("lpt"))
-                && stem[3..].starts_with(['0','1','2','3','4','5','6','7','8','9','¹','²','³'])
-                && stem.chars().count() == 4
+        #[cfg(windows)]
         {
-            return Err("outside");
+            let stem = name.split('.').next().unwrap_or_default().trim_end();
+            if matches!(stem, "con" | "nul" | "aux" | "prn" | "conin$" | "conout$")
+                || (stem.starts_with("com") || stem.starts_with("lpt"))
+                    && stem[3..].starts_with(['0','1','2','3','4','5','6','7','8','9','¹','²','³'])
+                    && stem.chars().count() == 4
+            {
+                return Err("outside");
+            }
         }
     }
-    let path = Path::new(&drive.replace('/', "\\")).join(parts);
+    let path = base.join(parts);
+    #[cfg(unix)]
+    if ["/proc", "/sys", "/dev", "/run"].iter().any(|dir| path.starts_with(dir)) {
+        return Err("outside");
+    }
     if within_root(root, &display_path(&path).replace('\\', "/")).is_ok() {
         return Err("outside");
     }
@@ -138,11 +160,41 @@ pub(super) fn require_local_volume(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub(super) fn require_local_volume(_: &Path) -> Result<(), &'static str> {
-    Err("outside")
+#[cfg(unix)]
+fn require_local_volume(fd: &std::os::fd::OwnedFd) -> Result<(), &'static str> {
+    use nix::sys::statfs;
+    let info = statfs::fstatfs(fd).map_err(|_| "outside")?;
+    #[cfg(target_os = "macos")]
+    let local = info.flags().contains(nix::mount::MntFlags::MNT_LOCAL);
+    #[cfg(target_os = "linux")]
+    let local = matches!(info.filesystem_type(),
+        statfs::EXT4_SUPER_MAGIC | statfs::BTRFS_SUPER_MAGIC | statfs::XFS_SUPER_MAGIC
+        | statfs::TMPFS_MAGIC | statfs::OVERLAYFS_SUPER_MAGIC | statfs::F2FS_SUPER_MAGIC
+        | statfs::MSDOS_SUPER_MAGIC);
+    if local { Ok(()) } else { Err("outside") }
 }
 
+#[cfg(unix)]
+pub(super) fn read_external(path: &Path) -> Result<Vec<u8>, &'static str> {
+    use nix::fcntl::{OFlag, open, openat};
+    use nix::sys::stat::Mode;
+    // Pin each ancestor as we walk, then inspect and read the same file descriptor.
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    let mut parts = path.strip_prefix("/").map_err(|_| "outside")?.components().peekable();
+    let mut fd = open("/", flags | OFlag::O_DIRECTORY, Mode::empty()).map_err(|_| "outside")?;
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err("outside"); };
+        let mode = if parts.peek().is_some() { flags | OFlag::O_DIRECTORY } else { flags };
+        fd = openat(&fd, name, mode, Mode::empty()).map_err(|e| match e {
+            nix::errno::Errno::ENOENT => "external_missing",
+            _ => "outside",
+        })?;
+        require_local_volume(&fd)?;
+    }
+    read_bounded(fd.into())
+}
+
+#[cfg(windows)]
 pub(super) fn read_external(path: &Path) -> Result<Vec<u8>, &'static str> {
     // Reject redirection at every level, including Windows junctions.
     let mut cursor = PathBuf::new();
@@ -166,13 +218,16 @@ pub(super) fn read_external(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 pub(super) fn read_preview(path: &Path) -> Result<Vec<u8>, &'static str> {
+    read_bounded(std::fs::File::open(path).map_err(|_| "external_missing")?)
+}
+
+fn read_bounded(file: std::fs::File) -> Result<Vec<u8>, &'static str> {
     use std::io::Read;
-    let meta = path.metadata().map_err(|_| "external_missing")?;
+    let meta = file.metadata().map_err(|_| "external_missing")?;
     if !meta.is_file() { return Err("not_file"); }
     if meta.len() > super::MAX_PREVIEW_BYTES as u64 { return Err("preview_large"); }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(super::MAX_PREVIEW_BYTES as u64 + 1).read_to_end(&mut bytes))
+    file.take(super::MAX_PREVIEW_BYTES as u64 + 1).read_to_end(&mut bytes)
         .map_err(|_| "external_missing")?;
     if bytes.len() > super::MAX_PREVIEW_BYTES { return Err("preview_large"); }
     Ok(bytes)
@@ -258,6 +313,37 @@ mod tests {
         for path in [r"D:\other\.env", r"D:\other\auth.json", r"D:\other\a.txt:stream"] {
             assert!(external_path(root, "", None, path).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_external_preview_checks_the_open_file_and_all_ancestors() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("tt-preview-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.join("workspace");
+        fs::create_dir(&root).unwrap();
+        let file = dir.join("示例 (2).rs");
+        fs::write(&file, b"example").unwrap();
+        let absolute = file.to_str().unwrap();
+        validate_drop_path(absolute).unwrap();
+        let candidate = external_path(&root, "", None, absolute).unwrap();
+        assert_eq!(read_external(&candidate).unwrap(), b"example");
+        assert_eq!(external_path(&root, root.to_str().unwrap(), None, "../示例 (2).rs").unwrap(), file);
+        for bad in ["//server/share/x", "/home/me/.ssh/config", "/user/.env", "/proc/self/status",
+            "/dev/null", "/../file", "C:/file", r"\\server\share\x", "relative.rs"] {
+            assert!(external_path(&root, "", None, bad).is_err(), "{bad}");
+        }
+        assert!(external_path(&root, "", None, root.join("a.rs").to_str().unwrap()).is_err());
+        symlink(&file, dir.join("alias")).unwrap();
+        symlink(&dir, dir.join("link")).unwrap();
+        assert_eq!(read_external(&dir.join("alias")), Err("outside"));
+        assert_eq!(read_external(&dir.join("link/示例 (2).rs")), Err("outside"));
+        assert_eq!(read_external(&root), Err("not_file"));
+        fs::File::create(&file).unwrap().set_len(super::super::MAX_PREVIEW_BYTES as u64 + 1).unwrap();
+        assert_eq!(read_external(&file), Err("preview_large"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

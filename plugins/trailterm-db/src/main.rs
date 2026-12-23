@@ -184,7 +184,7 @@ fn handle_api(method: &str, path: &str, body: &[u8]) -> Result<Value, String> {
                 let req: SaveConnectionReq = serde_json::from_value(v).map_err(|e| format!("连接参数无效: {e}"))?;
                 let fallback_secret = match req.id.as_deref() {
                     Some(id) if !id.is_empty() && req.secret.as_deref().unwrap_or("").is_empty() && !req.clear_secret => {
-                        resolve_connection(id).map(|(_, s)| s).unwrap_or_default()
+                        resolve_connection(id)?.1
                     }
                     _ => req.secret.clone().unwrap_or_default(),
                 };

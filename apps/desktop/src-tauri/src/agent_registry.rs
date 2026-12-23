@@ -213,15 +213,28 @@ pub fn find_agent(id: &str) -> Option<AgentSpec> {
     load_agents().into_iter().find(|a| a.id == needle)
 }
 
+pub fn cli_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg(windows)]
+    { std::process::Command::new(program) }
+    #[cfg(unix)]
+    {
+        let mut cmd = std::process::Command::new(program);
+        cmd.env("PATH", crate::unix_cli::child_path());
+        cmd
+    }
+}
+
+#[cfg(unix)]
+pub fn is_binary_in_path_env(name: &str) -> bool {
+    crate::unix_cli::find(name).is_some()
+}
+
+#[cfg(windows)]
 pub fn is_binary_in_path_env(name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    let exts: Vec<&str> = if cfg!(windows) {
-        vec!["", ".exe", ".cmd", ".bat", ".ps1"]
-    } else {
-        vec![""]
-    };
+    let exts = ["", ".exe", ".cmd", ".bat", ".ps1"];
     let has_ext = Path::new(name).extension().is_some();
     for dir in std::env::split_paths(&path_var) {
         if has_ext {

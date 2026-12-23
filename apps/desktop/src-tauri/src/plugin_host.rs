@@ -682,6 +682,15 @@ pub fn build_sanitized_env(
             env.push((key.to_string(), val));
         }
     }
+    #[cfg(target_os = "linux")]
+    if manifest.id == "trailterm-db" {
+        // Only the DB plugin needs the desktop session's Secret Service.
+        for key in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
+            if let Ok(value) = std::env::var(key) {
+                env.push((key.into(), value));
+            }
+        }
+    }
     env.push(("TRAILTERM_PLUGIN_ID".into(), manifest.id.clone()));
     env.push(("TRAILTERM_PLUGIN_TOKEN".into(), plugin_token.to_string()));
     env.push(("TRAILTERM_BRIDGE_TOKEN".into(), bridge_token.to_string()));

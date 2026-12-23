@@ -42,6 +42,12 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Install Secret Service build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
       - name: Test and build trailterm-db (release, locked)
         shell: bash
         run: |

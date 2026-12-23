@@ -58,7 +58,7 @@ fn system_powershell() -> Result<PathBuf, String> {
     Ok(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
 }
 
-pub fn protect_secret(plain: &str) -> Result<String, String> {
+fn protect_secret(plain: &str, _id: &str) -> Result<String, String> {
     if plain.is_empty() {
         return Ok(String::new());
     }
@@ -98,14 +98,13 @@ try {
         let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
         Ok(format!("dpapi2:{b64}"))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
-        let _ = plain;
-        Err("Secure OS credential storage is only implemented on Windows (DPAPI); refusing plaintext save".to_string())
+        ae_credentials::Scope::Database(_id).save(plain)
     }
 }
 
-pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+fn unprotect_secret(stored: &str, _id: &str) -> Result<String, String> {
     if stored.is_empty() {
         return Ok(String::new());
     }
@@ -165,7 +164,12 @@ try {
         }
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Err("不支持的凭证存储格式".to_string())
+    #[cfg(windows)]
+    { Err("不支持的凭证存储格式".to_string()) }
+    #[cfg(unix)]
+    {
+        ae_credentials::Scope::Database(_id).read(stored)
+    }
 }
 
 pub fn copy_to_system_clipboard(text: &str) -> Result<(), String> {
@@ -217,31 +221,56 @@ Set-Clipboard -Value $txt
 }
 
 pub fn load_connections() -> Result<Vec<StoredConnection>, String> {
-    let path = connections_path()?;
+    load_connections_at(&connections_path()?)
+}
+
+fn load_connections_at(path: &Path) -> Result<Vec<StoredConnection>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("读取连接配置失败: {e}"))?;
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取连接配置失败: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("解析连接配置失败: {e}"))
 }
 
 fn write_connections_atomic(path: &Path, items: &[StoredConnection]) -> Result<(), String> {
     let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, body).map_err(|e| format!("写入连接配置失败: {e}"))?;
-    fs::rename(&tmp, path).or_else(|_| {
-        fs::write(path, fs::read(&tmp).unwrap_or_default())
-            .map_err(|e| format!("保存连接配置失败: {e}"))
-    })?;
-    let _ = fs::remove_file(&tmp);
-    Ok(())
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp).map_err(|e| format!("创建连接配置失败: {e}"))?;
+    let written = std::io::Write::write_all(&mut file, body.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    written.and_then(|_| fs::rename(&tmp, path)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存连接配置失败: {e}")
+    })
+}
+
+fn commit_connections(
+    path: &Path, items: &[StoredConnection], id: &str, old: Option<&str>, new: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let scope = ae_credentials::Scope::Database(id);
+        ae_credentials::commit_change(
+            (scope, old.unwrap_or_default()), (scope, new.unwrap_or_default()),
+            || write_connections_atomic(path, items),
+        )
+    }
+    #[cfg(windows)]
+    {
+        let _ = (id, old, new);
+        write_connections_atomic(path, items)
+    }
 }
 
 pub fn save_connection(req: SaveConnectionReq) -> Result<StoredConnection, String> {
+    save_connection_at(&connections_path()?, req)
+}
+
+fn save_connection_at(path: &Path, req: SaveConnectionReq) -> Result<StoredConnection, String> {
     if req.name.trim().is_empty() {
         return Err("连接名称不能为空".to_string());
     }
-    let mut items = load_connections()?;
+    let mut items = load_connections_at(path)?;
     let id = req.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -258,9 +287,9 @@ pub fn save_connection(req: SaveConnectionReq) -> Result<StoredConnection, Strin
     } else if let Some(plain) = req.secret.as_deref()
         && !plain.is_empty()
     {
-        Some(protect_secret(plain)?)
+        Some(protect_secret(plain, &id)?)
     } else {
-        prev_secret
+        prev_secret.clone()
     };
     let rec = StoredConnection {
         id: id.clone(),
@@ -280,14 +309,19 @@ pub fn save_connection(req: SaveConnectionReq) -> Result<StoredConnection, Strin
     } else {
         items.push(rec.clone());
     }
-    write_connections_atomic(&connections_path()?, &items)?;
+    commit_connections(path, &items, &id, prev_secret.as_deref(), rec.secret_enc.as_deref())?;
     Ok(rec)
 }
 
 pub fn delete_connection(id: &str) -> Result<(), String> {
-    let mut items = load_connections()?;
+    delete_connection_at(&connections_path()?, id)
+}
+
+fn delete_connection_at(path: &Path, id: &str) -> Result<(), String> {
+    let mut items = load_connections_at(path)?;
+    let old = items.iter().find(|c| c.id == id).and_then(|c| c.secret_enc.clone());
     items.retain(|c| c.id != id);
-    write_connections_atomic(&connections_path()?, &items)
+    commit_connections(path, &items, id, old.as_deref(), None)
 }
 
 pub fn resolve_connection(id: &str) -> Result<(StoredConnection, String), String> {
@@ -297,7 +331,7 @@ pub fn resolve_connection(id: &str) -> Result<(StoredConnection, String), String
         .find(|c| c.id == id)
         .ok_or_else(|| format!("未找到连接配置: {id}"))?;
     let secret = match conn.secret_enc.as_deref() {
-        Some(enc) if !enc.is_empty() => unprotect_secret(enc)?,
+        Some(enc) if !enc.is_empty() => unprotect_secret(enc, id)?,
         _ => String::new(),
     };
     Ok((conn, secret))
@@ -436,17 +470,36 @@ mod tests {
 
     #[test]
     fn secret_storage_uses_entropy_bound_dpapi_and_rejects_plaintext_fallback() {
-        assert!(unprotect_secret("b64:c2VjcmV0").is_err());
+        assert!(unprotect_secret("b64:c2VjcmV0", "test").is_err());
         #[cfg(target_os = "windows")]
         {
-            let sealed = protect_secret("synthetic-db-pass-123").unwrap();
+            let sealed = protect_secret("synthetic-db-pass-123", "test").unwrap();
             assert!(sealed.starts_with("dpapi2:"));
             assert!(!sealed.contains("synthetic-db-pass-123"));
-            assert_eq!(unprotect_secret(&sealed).unwrap(), "synthetic-db-pass-123");
+            assert_eq!(unprotect_secret(&sealed, "test").unwrap(), "synthetic-db-pass-123");
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert!(protect_secret("synthetic-db-pass-123").is_err());
-        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an unlocked native test keyring"]
+    fn native_keyring_saved_connection_replaces_and_deletes_password() {
+        let path = std::env::temp_dir().join(format!("tt-db-test-{}.json", std::process::id()));
+        let save = |secret: Option<&str>| {
+            let req = serde_json::from_value(serde_json::json!({
+                "id":"test", "name":"test", "engine":"postgres", "secret":secret
+            })).unwrap();
+            save_connection_at(&path, req).unwrap().secret_enc.unwrap()
+        };
+        let first = save(Some("synthetic-db-password"));
+        assert!(!fs::read_to_string(&path).unwrap().contains("synthetic-db-password"));
+        assert_eq!(save(None), first);
+        assert_eq!(unprotect_secret(&first, "test").unwrap(), "synthetic-db-password");
+        let second = save(Some("replacement"));
+        assert!(unprotect_secret(&first, "test").is_err());
+        assert_eq!(unprotect_secret(&second, "test").unwrap(), "replacement");
+        delete_connection_at(&path, "test").unwrap();
+        assert!(unprotect_secret(&second, "test").is_err());
+        fs::remove_file(path).unwrap();
     }
 }

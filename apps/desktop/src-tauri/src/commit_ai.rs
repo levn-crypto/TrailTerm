@@ -141,7 +141,7 @@ fn run_dpapi_ps(script: &str, stdin_bytes: &[u8]) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn dpapi_protect(secret: &str, api_base_url: &str) -> Result<String, String> {
+fn protect_api_key(secret: &str, api_base_url: &str) -> Result<String, String> {
     let script = r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
@@ -164,13 +164,13 @@ try {
     run_dpapi_ps(script, payload.as_bytes())
 }
 
-#[cfg(not(windows))]
-fn dpapi_protect(_secret: &str, _api_base_url: &str) -> Result<String, String> {
-    Err("Secure OS credential storage is only implemented on Windows (DPAPI); refusing plaintext save".to_string())
+#[cfg(unix)]
+fn protect_api_key(secret: &str, api_base_url: &str) -> Result<String, String> {
+    ae_credentials::Scope::CommitApi(api_base_url).save(secret)
 }
 
 #[cfg(windows)]
-fn dpapi_unprotect(cipher_b64: &str, api_base_url: &str) -> Result<String, String> {
+fn unprotect_api_key(cipher_b64: &str, api_base_url: &str) -> Result<String, String> {
     let script = r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
@@ -195,9 +195,26 @@ try {
     String::from_utf8(bytes).map_err(|_| "invalid utf8 in decrypted API key".to_string())
 }
 
-#[cfg(not(windows))]
-fn dpapi_unprotect(_cipher_b64: &str, _api_base_url: &str) -> Result<String, String> {
-    Err("Secure OS credential storage is only implemented on Windows (DPAPI)".to_string())
+#[cfg(unix)]
+fn unprotect_api_key(reference: &str, api_base_url: &str) -> Result<String, String> {
+    ae_credentials::Scope::CommitApi(api_base_url).read(reference)
+}
+
+fn commit_config(path: &Path, old: &StoredAiConfig, cfg: &StoredAiConfig) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use ae_credentials::{Scope::CommitApi, commit_change};
+        commit_change(
+            (CommitApi(&old.api_base_url), &old.sealed_api_key),
+            (CommitApi(&cfg.api_base_url), &cfg.sealed_api_key),
+            || write_config_atomic(path, cfg),
+        )
+    }
+    #[cfg(windows)]
+    {
+        let _ = old;
+        write_config_atomic(path, cfg)
+    }
 }
 
 fn write_config_atomic(path: &Path, cfg: &StoredAiConfig) -> Result<(), String> {
@@ -266,16 +283,16 @@ fn read_stored_config_with_status(path: &Path) -> (StoredAiConfig, Option<String
         Err(e) => return (StoredAiConfig::default(), Some(e)),
     };
     let mut migration_error: Option<String> = None;
-    // One-time transparent migration from legacy plaintext `apiKey` to Windows DPAPI `sealedApiKey`.
+    // One-time transparent migration from legacy plaintext `apiKey` to an OS-protected credential.
     if cfg.sealed_api_key.trim().is_empty() && !cfg.api_key.trim().is_empty() {
         let legacy = cfg.api_key.trim().to_string();
-        match dpapi_protect(&legacy, &cfg.api_base_url) {
+        match protect_api_key(&legacy, &cfg.api_base_url) {
             Ok(sealed) => {
                 let mut migrated = cfg.clone();
                 migrated.sealed_api_key = sealed;
                 migrated.api_key_hint = mask_key(&legacy);
                 migrated.api_key.clear();
-                match write_config_atomic(path, &migrated) {
+                match commit_config(path, &cfg, &migrated) {
                     Ok(()) => {
                         cfg = migrated;
                     }
@@ -306,19 +323,19 @@ fn read_stored_config(state: &HostState) -> StoredAiConfig {
 
 fn resolve_runtime_api_key(cfg: &StoredAiConfig) -> Result<String, String> {
     if !cfg.sealed_api_key.trim().is_empty() {
-        return dpapi_unprotect(&cfg.sealed_api_key, &cfg.api_base_url)
-            .map_err(|e| format!("无法通过 Windows DPAPI 解密 API Key（请重新保存密钥）: {e}"));
+        return unprotect_api_key(&cfg.sealed_api_key, &cfg.api_base_url)
+            .map_err(|e| format!("无法读取系统保存的 API Key: {e}"));
     }
     if !cfg.api_key.trim().is_empty() {
-        return Ok(cfg.api_key.trim().to_string());
+        return Err("旧版明文 API Key 尚未完成安全迁移，请重新保存或清除密钥".into());
     }
     Ok(String::new())
 }
 
 fn save_config_at(path: &Path, input: SaveAiConfigInput) -> Result<StoredAiConfig, String> {
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = read_config_file(path)?;
-    let old_url = cfg.api_base_url.clone();
+    let old = read_config_file(path)?;
+    let mut cfg = old.clone();
     let new_url = input.api_base_url.trim().to_string();
     cfg.api_base_url = new_url.clone();
     cfg.model = input.model.trim().to_string();
@@ -330,21 +347,21 @@ fn save_config_at(path: &Path, input: SaveAiConfigInput) -> Result<StoredAiConfi
         && !key.trim().is_empty()
     {
         let trimmed = key.trim();
-        cfg.sealed_api_key = dpapi_protect(trimmed, &cfg.api_base_url)?;
+        cfg.sealed_api_key = protect_api_key(trimmed, &cfg.api_base_url)?;
         cfg.api_key_hint = mask_key(trimmed);
         cfg.api_key.clear();
     } else if cfg.sealed_api_key.is_empty() && !cfg.api_key.trim().is_empty() {
         // A failed legacy migration must never silently discard the key on a model-only save.
-        cfg.sealed_api_key = dpapi_protect(cfg.api_key.trim(), &cfg.api_base_url)?;
+        cfg.sealed_api_key = protect_api_key(cfg.api_key.trim(), &cfg.api_base_url)?;
         cfg.api_key_hint = mask_key(cfg.api_key.trim());
         cfg.api_key.clear();
     } else if !cfg.sealed_api_key.trim().is_empty()
-        && !old_url.trim().eq_ignore_ascii_case(new_url.trim())
+        && old.api_base_url.trim() != new_url
     {
-        // Re-bind DPAPI ciphertext when API Base URL changes while keeping existing key.
-        let plain = dpapi_unprotect(&cfg.sealed_api_key, &old_url)
+        // Re-bind the protected credential when API Base URL changes while keeping existing key.
+        let plain = unprotect_api_key(&cfg.sealed_api_key, &old.api_base_url)
             .map_err(|_| "修改 API Base URL 时无法解密旧密钥，请重新输入 API Key".to_string())?;
-        cfg.sealed_api_key = dpapi_protect(&plain, &new_url)?;
+        cfg.sealed_api_key = protect_api_key(&plain, &new_url)?;
         cfg.api_key_hint = mask_key(&plain);
         cfg.api_key.clear();
     }
@@ -366,7 +383,7 @@ fn save_config_at(path: &Path, input: SaveAiConfigInput) -> Result<StoredAiConfi
             cfg.cli_effort = e;
         }
     }
-    write_config_atomic(path, &cfg)?;
+    commit_config(path, &old, &cfg)?;
     Ok(cfg)
 }
 
@@ -385,9 +402,11 @@ fn mask_key(key: &str) -> String {
 }
 
 #[tauri::command]
-pub fn load_ai_commit_config(state: tauri::State<'_, HostState>) -> Value {
-    let (cfg, migration_error) = read_stored_config_with_status(&config_path(&state));
-    json!({
+pub async fn load_ai_commit_config(state: tauri::State<'_, HostState>) -> Result<Value, String> {
+    let path = config_path(&state);
+    let (cfg, migration_error) = tauri::async_runtime::spawn_blocking(move || read_stored_config_with_status(&path))
+        .await.map_err(|e| e.to_string())?;
+    Ok(json!({
         "apiBaseUrl": cfg.api_base_url,
         "model": cfg.model,
         "cliPreference": if cfg.cli_preference.is_empty() { "auto" } else { &cfg.cli_preference },
@@ -396,15 +415,17 @@ pub fn load_ai_commit_config(state: tauri::State<'_, HostState>) -> Value {
         "hasApiKey": cfg.has_api_key(),
         "apiKeyHint": cfg.key_hint(),
         "migrationError": migration_error,
-    })
+    }))
 }
 
 #[tauri::command]
-pub fn save_ai_commit_config(
+pub async fn save_ai_commit_config(
     state: tauri::State<'_, HostState>,
     input: SaveAiConfigInput,
 ) -> Result<Value, String> {
-    let cfg = save_config_at(&config_path(&state), input)?;
+    let path = config_path(&state);
+    let cfg = tauri::async_runtime::spawn_blocking(move || save_config_at(&path, input))
+        .await.map_err(|e| e.to_string())??;
     Ok(json!({
         "apiBaseUrl": cfg.api_base_url,
         "model": cfg.model,
@@ -802,7 +823,8 @@ fn resolve_cli_executable(bin: &str) -> Result<(PathBuf, Vec<String>, bool), Str
 
 #[cfg(not(windows))]
 fn resolve_cli_executable(bin: &str) -> Result<(PathBuf, Vec<String>, bool), String> {
-    Ok((PathBuf::from(bin), Vec::new(), false))
+    let program = crate::unix_cli::find(bin).ok_or_else(|| format!("{bin} CLI not found or not executable"))?;
+    Ok((program, Vec::new(), false))
 }
 
 fn ensure_safe_argv_prompt(is_batch: bool, bin: &str) -> Result<(), String> {
@@ -817,7 +839,7 @@ fn ensure_safe_argv_prompt(is_batch: bool, bin: &str) -> Result<(), String> {
 fn call_claude_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &str, single_line: bool) -> Result<String, String> {
     let model = validate_cli_model(cli_model)?;
     let (program, prefix_args, _is_batch) = resolve_cli_executable("claude")?;
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::agent_registry::cli_command(&program);
     cmd.args(&prefix_args)
         .args(["-p", "--no-session-persistence", "--output-format", "text", "--tools", ""]);
     if let Some(m) = model.as_deref() {
@@ -852,7 +874,7 @@ fn call_codex_cli(cwd: &Path, full_prompt: &str, cli_model: &str, cli_effort: &s
     let model = validate_cli_model(cli_model)?;
     let (program, prefix_args, _is_batch) = resolve_cli_executable("codex")?;
     let out_path = std::env::temp_dir().join(format!("ae-codex-commit-{}.txt", temp_nonce()));
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::agent_registry::cli_command(&program);
     cmd.args(&prefix_args).args([
         "exec", "--ephemeral", "--sandbox", "read-only",
         "--skip-git-repo-check", "--color", "never",
@@ -901,7 +923,7 @@ fn call_agy_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line: boo
     let model = validate_cli_model(cli_model)?;
     let (program, prefix_args, is_batch) = resolve_cli_executable(bin)?;
     ensure_safe_argv_prompt(is_batch, bin)?;
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::agent_registry::cli_command(&program);
     cmd.args(&prefix_args);
     if let Some(m) = model.as_deref() {
         cmd.args(["-m", m]);
@@ -933,7 +955,7 @@ fn call_opencode_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line
     let model = validate_cli_model(cli_model)?;
     let (program, prefix_args, is_batch) = resolve_cli_executable("opencode")?;
     ensure_safe_argv_prompt(is_batch, "opencode")?;
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::agent_registry::cli_command(&program);
     cmd.args(&prefix_args).arg("run");
     if let Some(m) = model.as_deref() {
         cmd.args(["-m", m]);
@@ -965,7 +987,7 @@ fn call_pi_cli(cwd: &Path, full_prompt: &str, cli_model: &str, single_line: bool
     let model = validate_cli_model(cli_model)?;
     let (program, prefix_args, is_batch) = resolve_cli_executable("pi")?;
     ensure_safe_argv_prompt(is_batch, "pi")?;
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::agent_registry::cli_command(&program);
     cmd.args(&prefix_args).arg("--no-tools");
     if let Some(m) = model.as_deref() {
         cmd.args(["--model", m]);
@@ -1028,7 +1050,7 @@ fn call_custom_prompt_cli(
             ));
         }
     }
-    let mut cmd = Command::new(&resolved[0]);
+    let mut cmd = crate::agent_registry::cli_command(&resolved[0]);
     cmd.args(&resolved[1..])
         .current_dir(cwd)
         .stdin(if used_placeholder { Stdio::null() } else { Stdio::piped() })
@@ -1203,6 +1225,34 @@ mod tests {
             Some("feat(git): 新增语义化提交说明生成".to_string())
         );
         assert_eq!(mask_key("sk-1234567890abcdef"), "sk-••••cdef");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an unlocked native test keyring"]
+    fn native_keyring_commit_migration_rebinding_and_clear() {
+        let dir = std::env::temp_dir().join(format!("ae-ai-keyring-{}", temp_nonce()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        let key = "sk-test-legacy-123456";
+        fs::write(&path, json!({"apiBaseUrl":"https://example.invalid/A","apiKey":key}).to_string()).unwrap();
+        let migrated = read_stored_config_at(&path);
+        assert_eq!(resolve_runtime_api_key(&migrated).unwrap(), key);
+        assert!(!fs::read_to_string(&path).unwrap().contains(key));
+        let mut tampered = migrated.clone();
+        tampered.api_base_url = "https://example.invalid/a".into();
+        assert!(resolve_runtime_api_key(&tampered).is_err());
+        let input = SaveAiConfigInput {
+            api_base_url: tampered.api_base_url, api_key: None, clear_api_key: None,
+            model: "test".into(), cli_preference: None, cli_model: None, cli_effort: None,
+        };
+        let rebound = save_config_at(&path, input.clone()).unwrap();
+        assert!(resolve_runtime_api_key(&migrated).is_err());
+        assert_eq!(resolve_runtime_api_key(&rebound).unwrap(), key);
+        let cleared = save_config_at(&path, SaveAiConfigInput { clear_api_key: Some(true), ..input }).unwrap();
+        assert!(!cleared.has_api_key());
+        assert!(resolve_runtime_api_key(&rebound).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(windows)]

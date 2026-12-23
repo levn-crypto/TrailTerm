@@ -492,7 +492,7 @@ function renderModalsOnly() {
           <div class="grid2"><div class="field"><label>数据库/Tenant (可选)</label><input id="mDb" value="${esc(f.database)}" placeholder="default" /></div><div class="field"><label>用户名 (Milvus 可选)</label><input id="mUser" value="${esc(f.username)}" placeholder="留空直传 Token" /></div></div>` :
         `<div class="grid2"><div class="field"><label>主机 Host</label><input id="mHost" value="${esc(f.host)}" placeholder="127.0.0.1" /></div><div class="field"><label>端口 Port</label><input id="mPort" type="number" value="${esc(f.port)}" /></div></div>
          <div class="grid2"><div class="field"><label>用户名</label><input id="mUser" value="${esc(f.username)}" placeholder="${f.engine === "redis" ? "可选 (Redis 6+)" : "root / postgres"}" /></div><div class="field"><label>${f.engine === "redis" ? "DB 编号 (0-15)" : f.engine === "mysql" ? "默认库 (可选，留空列全部)" : "数据库名 (可选)"}</label><input id="mDb" value="${esc(f.database)}" placeholder="${f.engine === "redis" ? "0" : "留空即可"}" /></div></div>`}
-      ${!isSqlite ? `<div class="field"><label>${isVec ? "API Key / Token (DPAPI 加密)" : "密码 (DPAPI 加密)"}</label><input id="mSec" type="password" value="${esc(f.secret)}" placeholder="${f.hasSecret ? "已安全保存（留空不变）" : "留空表示无密码"}" /></div>` : ""}
+      ${!isSqlite ? `<div class="field"><label>${isVec ? "API Key / Token (系统凭据存储)" : "密码 (系统凭据存储)"}</label><input id="mSec" type="password" value="${esc(f.secret)}" placeholder="${f.hasSecret ? "已安全保存（留空不变）" : "留空表示无密码"}" /></div>` : ""}
       <label class="row" style="font-size:12px;cursor:pointer"><input id="mRo" type="checkbox" ${f.readOnly ? "checked" : ""} /> 🔒 默认只读保护（推荐，后端拦截写入与删库）</label>
       ${state.modal.testErr ? `<div style="padding:6px 9px;border-radius:6px;background:rgba(220,38,38,.1);color:var(--red);font-size:12px">${esc(state.modal.testErr)}</div>` : ""}
       ${state.modal.testMsg ? `<div style="padding:6px 9px;border-radius:6px;background:rgba(22,163,74,.1);color:var(--green);font-size:12px">${esc(state.modal.testMsg)}</div>` : ""}
@@ -535,7 +535,7 @@ function render() {
       <button id="btnRefresh" class="icon" title="刷新">↻</button>
       <button id="btnSendSchema" title="发送当前表 DDL / 集合结构到面板标题中的目标终端">发给终端</button>` : ""}
   </div>`;
-  let body = `<div class="empty" style="margin:auto">欢迎使用 <strong>TrailTerm Lite DB</strong><br/>MySQL · PostgreSQL (pgvector) · SQLite · Redis · Qdrant · Milvus · Chroma<br/>密码采用 Windows DPAPI 加密，默认只读保护。<br/><br/><button id="btnEmptyNew" class="primary">+ 新建数据库连接</button></div>`;
+  let body = `<div class="empty" style="margin:auto">欢迎使用 <strong>TrailTerm Lite DB</strong><br/>MySQL · PostgreSQL (pgvector) · SQLite · Redis · Qdrant · Milvus · Chroma<br/>密码使用系统凭据存储，默认只读保护。<br/><br/><button id="btnEmptyNew" class="primary">+ 新建数据库连接</button></div>`;
   if (conn) {
     const kind = engineKind(conn.engine);
     const main = kind === "sql" ? renderSqlMain(conn) : kind === "redis" ? renderRedisMain() : renderVectorMain(conn);

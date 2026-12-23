@@ -36,6 +36,10 @@ pub fn check_folder(source: &Path, relative: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+use crate::unix_cli::find as executable;
+
+#[cfg(windows)]
 fn executable(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     let mut search = env::split_paths(&env::var_os("PATH")?)
@@ -70,6 +74,9 @@ fn executable(name: &str) -> Option<PathBuf> {
 }
 
 fn pi_dist() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let mut bases = crate::unix_cli::dirs();
+    #[cfg(windows)]
     let mut bases = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .collect::<Vec<_>>();
@@ -129,10 +136,10 @@ fn fork_pi_session(
     cwd_override: Option<&Path>,
 ) -> Result<PathBuf, String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let mut cmd = Command::new(node);
+    let mut cmd = crate::agent_registry::cli_command(node);
     cmd.args([
         "--input-type=module",
         "-e",
@@ -278,10 +285,10 @@ fn run_opencode_api(
     args: &[&str],
 ) -> Result<String, String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::agent_registry::cli_command(exe);
     cmd.current_dir(cwd).arg("api");
     if standalone {
         cmd.arg("--standalone");

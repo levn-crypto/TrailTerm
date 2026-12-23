@@ -23,6 +23,8 @@ mod session_inspector_ops;
 mod agent_fork;
 mod test_runner;
 mod ui_state;
+#[cfg(unix)]
+mod unix_cli;
 mod watcher;
 mod workspace_ops;
 mod worktree_smoke;
@@ -77,7 +79,11 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 fn init_host_state() -> std::io::Result<HostState> {
     let repo = locate_repo_root();
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let session_dir = std::env::temp_dir().join(format!("aeditor-desktop-{}-{nonce}", std::process::id()));
+    let temp = std::env::temp_dir();
+    // SQLite NOFOLLOW and pasted-image previews need a physical parent on macOS.
+    #[cfg(unix)]
+    let temp = temp.canonicalize()?;
+    let session_dir = temp.join(format!("aeditor-desktop-{}-{nonce}", std::process::id()));
     fs::create_dir(&session_dir)?;
     let (scratch_root, workspace_id) = match std::env::var_os("AE_WORKSPACE_ROOT") {
         Some(custom) => {

@@ -139,7 +139,7 @@ impl Native {
 }
 
 pub(crate) fn fork_thread(exe: &Path, cwd: &Path, source: &Path, parent: &str, turn: &str) -> Result<Value, String> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::agent_registry::cli_command(exe);
     cmd.current_dir(cwd).args(["app-server", "-c", "features.hooks=false", "-c", "notify=[]"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)] {

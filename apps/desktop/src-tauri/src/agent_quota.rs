@@ -413,25 +413,23 @@ fn parse_agy_usage_json(raw: &str, now_secs: u64) -> Option<AgentQuotaDto> {
     })
 }
 
+#[cfg(windows)]
 fn resolve_agy_binary() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let direct = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
-            if direct.is_file() {
-                return direct;
-            }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let direct = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if direct.is_file() {
+            return direct;
         }
-        PathBuf::from("agy.exe")
     }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("agy")
-    }
+    PathBuf::from("agy.exe")
 }
 
 fn query_agy_quota_live(now_secs: u64) -> Option<AgentQuotaDto> {
-    let mut cmd = Command::new(resolve_agy_binary());
+    #[cfg(windows)]
+    let exe = resolve_agy_binary();
+    #[cfg(unix)]
+    let exe = crate::unix_cli::find("agy")?;
+    let mut cmd = crate::agent_registry::cli_command(exe);
     cmd.args(["usage", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -591,7 +589,7 @@ fn parse_custom_quota_json(agent: &str, raw: &str, now_secs: u64) -> Option<Agen
 
 fn run_custom_quota_command(agent: &str, args: &[String], now_secs: u64) -> Option<AgentQuotaDto> {
     let bin = args.first()?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::agent_registry::cli_command(bin);
     cmd.args(&args[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

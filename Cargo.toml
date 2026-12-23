@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ae-domain",
     "crates/ae-core",
+    "crates/ae-credentials",
     "crates/ae-proxy",
     "crates/ae-test-support",
     "apps/desktop/src-tauri",

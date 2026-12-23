@@ -248,6 +248,7 @@ pub async fn build_handoff_packet_cmd(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(windows)]
 fn codex_vendor_candidates(base: &Path) -> [PathBuf; 2] {
     [
         base.join(r"node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"),
@@ -255,6 +256,12 @@ fn codex_vendor_candidates(base: &Path) -> [PathBuf; 2] {
     ]
 }
 
+#[cfg(unix)]
+fn codex_executable() -> Option<PathBuf> {
+    crate::unix_cli::find("codex")
+}
+
+#[cfg(windows)]
 fn codex_executable() -> Option<PathBuf> {
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from)
         && let Some(found) = codex_vendor_candidates(&appdata.join("npm"))
@@ -271,7 +278,7 @@ fn codex_executable() -> Option<PathBuf> {
         {
             return Some(found);
         }
-        let direct = dir.join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        let direct = dir.join("codex.exe");
         if direct.is_file() {
             return Some(direct);
         }

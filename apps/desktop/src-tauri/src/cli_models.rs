@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
+pub use crate::agent_registry::is_binary_in_path_env as is_cli_on_path;
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredCliModel {
@@ -33,9 +36,9 @@ fn user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(windows)]
 pub fn is_cli_on_path(bin: &str) -> bool {
-    let checker = if cfg!(windows) { "where.exe" } else { "which" };
-    let mut cmd = Command::new(checker);
+    let mut cmd = Command::new("where.exe");
     cmd.arg(bin)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
