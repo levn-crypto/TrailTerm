@@ -240,17 +240,31 @@ pub(crate) fn move_to_os_trash(target: &Path) -> Result<(), DomainError> {
 }
 
 #[tauri::command]
-pub fn delete_workspace_path(
+pub async fn delete_workspace_path(
     state: tauri::State<'_, HostState>,
+    workspace_id: String,
     relative_path: String,
+    is_dir: bool,
 ) -> Result<Value, String> {
-    let (_, root, _) = state.active_workspace();
-    let (rel, target) = resolve_safe_path(&root, &relative_path)?;
-    let canon_root = fs::canonicalize(&root)
+    let host = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = host.workspace_transition.lock().map_err(|_| "workspace_changed")?;
+        let (active, root, _) = host.active_workspace();
+        if active != workspace_id { return Err("workspace_changed".into()); }
+        trash_workspace_entry(&root, &relative_path, is_dir)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn trash_workspace_entry(root: &Path, relative_path: &str, is_dir: bool) -> Result<Value, String> {
+    let (rel, target) = ensure_within_workspace_no_symlinks(root, relative_path)?;
+    let canon_root = fs::canonicalize(root)
         .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()).to_envelope_json())?;
     let meta = fs::symlink_metadata(&target).map_err(|_| {
         DomainError::new(ErrorCode::NotFound, format!("路径不存在：'{rel}'")).to_envelope_json()
     })?;
+    if meta.is_dir() != is_dir || (!is_dir && !meta.is_file()) {
+        return Err(DomainError::new(ErrorCode::Conflict, "目标类型已变化，请刷新文件树后重试").to_envelope_json());
+    }
     if meta.file_type().is_symlink() {
         return Err(DomainError::new(
             ErrorCode::PermissionDenied,
@@ -260,7 +274,9 @@ pub fn delete_workspace_path(
     }
     let canon_target = fs::canonicalize(&target)
         .map_err(|e| DomainError::new(ErrorCode::StorageError, e.to_string()).to_envelope_json())?;
-    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root
+        || crate::linked_workspaces::norm_key(&canon_target) != crate::linked_workspaces::norm_key(&target)
+    {
         return Err(DomainError::new(
             ErrorCode::PermissionDenied,
             "拒绝删除工作区根目录或越界路径",

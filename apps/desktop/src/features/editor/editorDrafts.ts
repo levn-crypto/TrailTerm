@@ -62,14 +62,14 @@ export class EditorDrafts {
     return slot;
   }
 
-  movePositions(workspaceId: string, remap: (path: string) => string) {
+  movePositions(workspaceId: string, remap: (path: string) => string | null) {
     for (const [key, slot] of [...this.positions]) {
       const [owner, path] = JSON.parse(key) as [string, string];
       if (owner !== workspaceId) continue;
       const next = remap(path);
       if (next === path) continue;
       this.positions.delete(key);
-      this.positions.set(documentKey(owner, next), slot);
+      if (next !== null) this.positions.set(documentKey(owner, next), slot);
     }
   }
 

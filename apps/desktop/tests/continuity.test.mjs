@@ -1,4 +1,4 @@
-import { sourceSelection, dropUnavailable, visitSource, withPosition } from "../src/app/continuity.ts";
+import { containsPath, previewInPath, removedNavigation, sourceSelection, dropUnavailable, visitSource, withPosition } from "../src/app/continuity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendPoint, reviewKey, SessionMemory, renamedPath, renamedRecent, renamedNavigation, renamedExpansion } from "../src/app/continuity.ts";
@@ -123,4 +123,28 @@ test("terminal columns and line highlights keep CRLF offsets and clamp to the li
   assert.equal(sourceSelection(text, 1, 2).end, 10);
   const pt = {path:"a.cs",line:2,col:3};
   assert.equal(appendPoint([pt],0,{...pt,col:4}).stack.length,2);
+});
+
+test("recycling a folder prunes only its own visits, including paired origins and image previews", () => {
+  const root = "D:/repo";
+  const linked = { path: "src/a.ts", workspacePath: "D:/peer" };
+  const neighbor = { path: "src-other/b.ts" };
+  const image = { path: "./a.png", previewLink: { sessionId: "pty-1", rawPath: "./a.png", cwdHint: "D:/repo/src" } };
+  const external = { path: "D:/peer/src/a.png", previewLink: { source: "drop", rawPath: "D:/peer/src/a.png" } };
+  const nav = { index: 4, stack: [
+    { path: "", origin: { page: "terminal", sessionId: "pty-1" } },
+    { path: "src/a.ts" }, linked, image, neighbor, { path: "src/deep/c.ts" }, external,
+  ] };
+  assert.deepEqual(removedNavigation(nav, root, "src"), { stack: [linked, neighbor, external], index: 1 });
+  assert.equal(previewInPath(root, "src", { source: "drop", rawPath: "d:\\repo\\src\\test.png" }), true);
+  assert.equal(previewInPath(root, "src", { rawPath: "../test.png", sessionId: "s", cwdHint: "D:/repo/src" }), false);
+});
+
+test("recycling the current file removes all its visits and keeps similarly named paths", () => {
+  const path = "resources/application-show.yml";
+  assert.equal(containsPath(path, path + ".bak"), false);
+  const other = { path: path + ".bak" };
+  const stack = [{ path }, other, { path, line: 12 }];
+  assert.deepEqual(removedNavigation({ stack, index: 2 }, "D:/repo", path), { stack: [other], index: 0 });
+  assert.deepEqual(removedNavigation({ stack: [{ path }], index: 0 }, "D:/repo", path), { stack: [], index: -1 });
 });

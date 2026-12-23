@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useReducer, useRef,
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  deleteWorkspacePath,
   getActiveWorkspace,
   reviewNoteSource,
   getAppInfo,
@@ -115,7 +116,7 @@ const DraftDialog = lazy(async () => ({
 
 type DrawerKind = "files" | "search" | null;
 type GraphMode = "project" | "file" | "api" | "diff";
-import { appendPoint, sourceSelection, dropUnavailable, visitSource, withPosition, renamedNavigation, renamedPath, renamedRecent, type NavPoint, type NavOrigin, type SearchLocation, type PathRename } from "./continuity";
+import { containsPath, previewInPath, removedNavigation, appendPoint, sourceSelection, dropUnavailable, visitSource, withPosition, renamedNavigation, renamedPath, renamedRecent, type NavPoint, type NavOrigin, type SearchLocation, type PathRename } from "./continuity";
 import { formatDroppedTerminalPaths, resolveDropTarget, type DropTarget, type TerminalDropZone } from "./fileDrop";
 import { FileImpactContext } from "../features/git/FileImpactContext";
 const FileImpactDialog = lazy(async () => ({
@@ -290,6 +291,7 @@ export function App() {
   const activeWorkspace = useRef(workspace);
   activeWorkspace.current = workspace;
   const diskRequest = useRef(0);
+  const fileListRequest = useRef(0);
   const closing = useRef(false);
   const ptyInjectorRef = useRef<((text: string, targetSessionId?: string) => Promise<boolean>) | null>(null);
   const pendingTracePrompt = useRef<{ prompt: string; sessionId?: string } | null>(null);
@@ -334,8 +336,10 @@ export function App() {
 
   async function refreshWorkspaceFiles() {
     const source = activeWorkspace.current?.workspaceId;
+    const request = ++fileListRequest.current;
     const list = await listWorkspaceFiles();
     if (source && source !== activeWorkspace.current?.workspaceId) return [];
+    if (request !== fileListRequest.current) return list;
     setFiles(list);
     void refreshGitStatus();
     return list;
@@ -648,6 +652,46 @@ export function App() {
     }
     setDoc(disk);
     notify(t("files.toastRenamed", { path: change.newPath }));
+  }
+
+  async function trashPath(path: string, isDir: boolean) {
+    const owner = workspace?.workspaceId;
+    if (!owner || owner !== activeWorkspace.current?.workspaceId) throw new Error(t("term.linkChanged"));
+    if (savePending.current || drafts.all.some(({ base }) =>
+      base.workspaceId === owner && containsPath(path, base.relativePath))) {
+      throw new Error(t("draft.saveFirst"));
+    }
+    const result = await deleteWorkspacePath(owner, path, isDir);
+    if (!result.movedToRecycleBin || result.relativePath !== path) throw new Error(t("files.trashFailed"));
+    if (owner !== activeWorkspace.current?.workspaceId) return;
+
+    // Only a successful recycle operation invalidates an editor. A failed
+    // background read alone could also mean the file is temporarily locked.
+    const removed = (candidate: string) => containsPath(path, candidate);
+    const root = workspace.rootPath;
+    const pending = pendingLocalOpen.current;
+    if (pending?.ticket === documentRequest.current && removed(pending.path)) ++documentRequest.current;
+    const file = currentDoc.current;
+    const closeDocument = file?.workspaceId === owner && !file.terminalSource && removed(file.relativePath);
+    if (closeDocument) {
+      ++diskRequest.current;
+      setDoc(null);
+      setSelUtf16(null);
+      setRestorePosition(undefined);
+      setSaveStatus("");
+      setPeekFromGit(false);
+    }
+    setPeek(prev => {
+      if (!prev) return null;
+      if (prev === "document") return closeDocument ? null : prev;
+      return previewInPath(root, path, prev.link) ? null : prev;
+    });
+    drafts.movePositions(owner, candidate => removed(candidate) ? null : candidate);
+    setFiles(prev => prev.filter(item => !removed(item)));
+    setRecentFiles(prev => prev.filter(item => !removed(item)));
+    setNavigation(prev => removedNavigation(prev, root, path));
+    notify(t("files.toastTrashed", { path }));
+    void refreshWorkspaceFiles();
   }
 
   async function refreshOpenDocument() {
@@ -1832,6 +1876,7 @@ export function App() {
                 onInjectPath={(rel) => injectToTerminal(`@${rel}`)}
                 onFilesMutated={() => { void refreshWorkspaceFiles(); void refreshOpenDocument(); }}
                 onRenamed={onPathRenamed}
+                onTrash={trashPath}
                 onOpenEnvViewer={runtimeMode === "tauri-core" && workspace ? () => setEnvViewerOpen(true) : undefined}
                 onCloseDrawer={() => setDrawer(null)}
                 onNotify={notify}

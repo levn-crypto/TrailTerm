@@ -1195,6 +1195,38 @@ button, input, textarea { font-family: inherit; color: inherit; }
   font-family: var(--font-mono); padding-left: 14px;
 }
 .ae-ctx-item:hover .ae-ctx-kbd { color: var(--blue); opacity: 0.78; }
+
+.ae-tree-menu { min-width: 184px; padding: 5px; }
+.ae-tree-menu .ae-ctx-item { gap: 10px; min-height: 30px; }
+.ae-tree-menu svg { width: 15px; height: 15px; color: var(--ink-1); }
+.ae-tree-menu button:hover svg, .ae-tree-menu .danger svg { color: inherit; }
+.ae-tree-menu .danger:hover { color: #b91c1c; background: var(--rose-soft); }
+
+.ae-trash-dialog { width: min(408px, 90vw); padding: 22px; gap: 18px; }
+.ae-trash-dialog::backdrop { background: rgba(24, 24, 27, .24); backdrop-filter: blur(2px); }
+.ae-trash-body { display: flex; gap: 13px; align-items: flex-start; }
+.ae-trash-icon {
+  display: grid; place-items: center; flex: 0 0 38px; height: 38px; border-radius: 11px;
+  background: #fff1ef; color: #c53327; border: 1px solid #fbdcd6;
+}
+.ae-trash-icon svg { width: 20px; height: 20px; }
+.ae-trash-body h2 { font-size: 16px; font-weight: 650; line-height: 1.4; margin: 0; }
+.ae-trash-body p { font-size: 12.5px; color: var(--ink-1); margin: 5px 0 0; line-height: 1.55; }
+.ae-trash-path {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 8px; max-height: 28vh; overflow-wrap: anywhere;
+}
+.ae-trash-path svg { width: 17px; height: 17px; flex: none; margin-top: 1px; }
+.ae-trash-path .mono { min-width: 0; font-size: 12.5px; line-height: 1.5; }
+.ae-trash-path strong { font-weight: 600; }
+.ae-trash-path span { display: block; margin-top: 3px; font-size: 11.5px; color: var(--ink-1); }
+.ae-trash-error { color: #b91c1c; max-height: 18vh; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.ae-trash-dialog footer { display: flex; justify-content: flex-end; gap: 9px; }
+.ae-trash-dialog .ae-btn { min-height: 32px; padding: 5px 15px; font-size: 12.5px; }
+.ae-trash-dialog .ae-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.ae-trash-dialog .ae-trash-confirm { background: #c53228; border-color: #b92d24; color: white; }
+.ae-trash-dialog .ae-trash-confirm:hover:not(:disabled) { background: #ac271e; }
+
 .ae-sbs-cell.add .ae-sbs-sign { color: #15803d; }
 .ae-sbs-cell.del .ae-sbs-sign { color: #dc2626; }
 .ae-sbs-code { flex: 1; min-width: 0; padding: 0 8px 0 2px; white-space: pre; overflow-x: auto; }

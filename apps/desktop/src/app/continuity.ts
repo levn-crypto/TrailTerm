@@ -35,6 +35,38 @@ export function renamedNavigation(nav: { stack: NavPoint[]; index: number }, cha
     { ...point, path: renamedPath(point.path, change) }) };
 }
 
+export function containsPath(parent: string, path: string) {
+  return path === parent || path.startsWith(parent + "/");
+}
+
+// Raw image previews have no editable DocumentDto. Resolve their original
+// directory so a same-named file in another workspace stays open.
+export function previewInPath(root: string, parent: string, link: FileLink) {
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const raw = link.rawPath.replace(/\\/g, "/");
+  const cwd = "sessionId" in link && link.cwdHint ? link.cwdHint.replace(/\\/g, "/") : base;
+  const path = /^(?:[A-Za-z]:)?\//.test(raw) ? raw : cwd + "/" + raw;
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "." && part) parts.push(part);
+  }
+  const key = (value: string) => /^[a-z]:/i.test(base) ? value.toLowerCase() : value;
+  return containsPath(key((base + "/" + parent).replace(/^\/+/, "")), key(parts.join("/")));
+}
+
+export function removedNavigation(nav: { stack: NavPoint[]; index: number }, root: string, parent: string) {
+  const removed = nav.stack.map(point => !point.origin && !point.workspacePath &&
+    (point.previewLink ? previewInPath(root, parent, point.previewLink) : containsPath(parent, point.path)));
+  let index = -1;
+  const stack = nav.stack.filter((point, i) => {
+    if (removed[i] || (point.origin && removed[i + 1] && i !== nav.index)) return false;
+    if (i <= nav.index) index++;
+    return true;
+  });
+  return { stack, index };
+}
+
 export function renamedExpansion(paths: Set<string>, change: PathRename) {
   const expanded = new Set(Array.from(paths, path => renamedPath(path, change)));
   const parts = change.newPath.split("/");

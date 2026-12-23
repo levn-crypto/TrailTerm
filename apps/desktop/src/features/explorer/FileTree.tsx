@@ -1,9 +1,8 @@
-import { renamedExpansion, type PathRename } from "../../app/continuity";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { containsPath, renamedExpansion, type PathRename } from "../../app/continuity";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   createWorkspaceDir,
   createWorkspaceFile,
-  deleteWorkspacePath,
   renameWorkspacePath,
   revealInFileManager,
 } from "../../bridge/commands";
@@ -65,6 +64,70 @@ function FileTypeIcon({ name }: { name: string }) {
   );
 }
 
+const iconPaths = {
+  file: "M14 3H5v18h14V8z M14 3v5h5 M9 14h6 M12 11v6",
+  folder: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11H3z M9 13h6 M12 10v6",
+  rename: "m4 16 12-12 4 4L8 20H4z M14 6l4 4 M13 20h8",
+  copy: "M9 9h11v12H9z M15 6V3H4v12h2",
+  reveal: "M21 10V8a1 1 0 0 0-1-1h-9L9 5H4a1 1 0 0 0-1 1v13h10 M16 14h5v5 M21 14l-6 6",
+  trash: "M3 6h18 M9 6V3h6v3 M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13 M10 10v7 M14 10v7",
+};
+
+function TreeIcon({ name }: { name: keyof typeof iconPaths }) {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={iconPaths[name]} /></svg>;
+}
+
+interface TrashTarget { path: string; isDir: boolean }
+
+function TrashDialog({ target, busy, error, onCancel, onConfirm }: {
+  target: TrashTarget; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const slash = target.path.lastIndexOf("/");
+  const name = target.path.slice(slash + 1);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  useLayoutEffect(() => {
+    if (error && !busy) cancelRef.current?.focus();
+  }, [busy, error]);
+  return (
+    <dialog ref={ref} className="ae-modal ae-native-modal ae-trash-dialog" aria-labelledby="trash-title"
+      aria-describedby="trash-path trash-desc" aria-busy={busy}
+      onKeyDown={e => e.stopPropagation()}
+      onCancel={e => { e.preventDefault(); if (!busy) onCancel(); }}>
+      <div className="ae-trash-body">
+        <span className="ae-trash-icon"><TreeIcon name="trash" /></span>
+        <div>
+          <h2 id="trash-title">{t(target.isDir ? "files.confirmDeleteDir" : "files.confirmDeleteFile")}</h2>
+          <p id="trash-desc">{t(target.isDir ? "files.trashDirHint" : "files.trashFileHint")}</p>
+        </div>
+      </div>
+      <div id="trash-path" className="ae-trash-path ae-scroll" title={target.path}>
+        {target.isDir
+          ? <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 6h6l2 2h10v11H3z" /></svg>
+          : <FileTypeIcon name={name} />}
+        <div className="mono">
+          <strong>{name}</strong>
+          <span>{slash < 0 ? t("files.workspaceRoot") : target.path.slice(0, slash)}</span>
+        </div>
+      </div>
+      {error && <p className="ae-trash-error ae-scroll" role="alert">{error}</p>}
+      <footer>
+        <button ref={cancelRef} type="button" className="ae-btn" disabled={busy} onClick={onCancel}>{t("common.cancel")}</button>
+        <button type="button" className="ae-btn ae-trash-confirm" disabled={busy} onClick={onConfirm}>
+          {t(busy ? "files.trashing" : "files.trashConfirm")}
+        </button>
+      </footer>
+    </dialog>
+  );
+}
+
 export interface FileTreeProps {
   dirtyPaths?: string[];
   files: string[];
@@ -76,6 +139,7 @@ export interface FileTreeProps {
   onInjectPath?: (rel: string) => void;
   onFilesMutated?: () => void;
   onRenamed: (change: PathRename) => Promise<void>;
+  onTrash: (path: string, isDir: boolean) => Promise<void>;
   onOpenEnvViewer?: () => void;
   onCloseDrawer?: () => void;
   onNotify?: (msg: string) => void;
@@ -93,14 +157,31 @@ export function FileTree(props: FileTreeProps) {
     value: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [trash, setTrash] = useState<TrashTarget | null>(null);
+  const [trashError, setTrashError] = useState("");
 
   const modMap = props.modifiedStatus ?? {};
 
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const hide = () => setCtxMenu(null);
-    window.addEventListener("click", hide);
-    return () => window.removeEventListener("click", hide);
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!ctxMenu || !menu) return;
+    menu.style.left = Math.max(6, Math.min(ctxMenu.x, window.innerWidth - menu.offsetWidth - 6)) + "px";
+    menu.style.top = Math.max(6, Math.min(ctxMenu.y, window.innerHeight - menu.offsetHeight - 6)) + "px";
+    const outside = (e: PointerEvent) => {
+      if (!menu.contains(e.target as Node)) setCtxMenu(null);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setCtxMenu(null);
+    };
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape, true);
+    };
   }, [ctxMenu]);
 
   const filtered = useMemo(() => {
@@ -139,7 +220,7 @@ export function FileTree(props: FileTreeProps) {
   }
 
   function draftBlocksChange(path: string) {
-    const blocked = props.dirtyPaths?.some((item) => item === path || item.startsWith(path + "/"));
+    const blocked = props.dirtyPaths?.some((item) => containsPath(path, item));
     if (blocked) props.onNotify?.(t("draft.saveFirst"));
     return blocked;
   }
@@ -176,19 +257,28 @@ export function FileTree(props: FileTreeProps) {
     }
   }
 
-  async function handleDelete(rel: string, isDir: boolean) {
-    if (draftBlocksChange(rel)) return;
-    const prompt = isDir
-      ? t("files.confirmDeleteDir", { path: rel })
-      : t("files.confirmDeleteFile", { path: rel });
-    if (!window.confirm(prompt)) return;
+  function requestTrash({ path, isDir }: TrashTarget) {
+    setCtxMenu(null);
+    if (busy || props.disabled || draftBlocksChange(path)) return;
+    setTrashError("");
+    setTrash({ path, isDir });
+  }
+
+  async function confirmTrash() {
+    if (!trash || busy || props.disabled) return;
     setBusy(true);
+    setTrashError("");
     try {
-      await deleteWorkspacePath(rel);
-      props.onNotify?.(t("files.toastTrashed", { path: rel }));
-      props.onFilesMutated?.();
+      await props.onTrash(trash.path, trash.isDir);
+      setExpanded(prev => new Set([...prev].filter(path => !containsPath(trash.path, path))));
+      setTrash(null);
     } catch (err) {
-      props.onNotify?.(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (message === "workspace_changed") setTrashError(t("term.linkChanged"));
+      else {
+        try { setTrashError(JSON.parse(message)?.message || t("files.trashFailed")); }
+        catch { setTrashError(message || t("files.trashFailed")); }
+      }
     } finally {
       setBusy(false);
     }
@@ -333,22 +423,28 @@ export function FileTree(props: FileTreeProps) {
         )}
       </div>
 
+      {trash && <TrashDialog target={trash} busy={busy} error={trashError}
+        onCancel={() => setTrash(null)} onConfirm={() => void confirmTrash()} />}
+
       {ctxMenu && (
-        <div className="ae-ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }} onClick={(e) => e.stopPropagation()}>
+        <div ref={menuRef} className="ae-ctx-menu ae-tree-menu" onClick={e => e.stopPropagation()}>
           <button className="ae-ctx-item" onClick={() => {
             const prefix = ctxMenu.isDir ? `${ctxMenu.path}/` : ctxMenu.path.includes("/") ? `${ctxMenu.path.slice(0, ctxMenu.path.lastIndexOf("/"))}/` : "";
             setInlineOp({ mode: "new-file", basePath: prefix, value: prefix });
             setCtxMenu(null);
-          }}>{t("files.ctxNewFile")}</button>
+          }}><TreeIcon name="file" />{t("files.ctxNewFile")}</button>
           <button className="ae-ctx-item" onClick={() => {
             const prefix = ctxMenu.isDir ? `${ctxMenu.path}/` : ctxMenu.path.includes("/") ? `${ctxMenu.path.slice(0, ctxMenu.path.lastIndexOf("/"))}/` : "";
             setInlineOp({ mode: "new-dir", basePath: prefix, value: prefix });
             setCtxMenu(null);
-          }}>{t("files.ctxNewDir")}</button>
-          <button className="ae-ctx-item" onClick={() => { setInlineOp({ mode: "rename", basePath: ctxMenu.path, value: ctxMenu.path }); setCtxMenu(null); }}>{t("files.ctxRename")}</button>
-          <button className="ae-ctx-item" onClick={() => { void navigator.clipboard.writeText(ctxMenu.path); props.onNotify?.(t("files.toastCopiedPath", { path: ctxMenu.path })); setCtxMenu(null); }}>{t("files.ctxCopyRel")}</button>
-          <button className="ae-ctx-item" onClick={() => { void revealInFileManager(ctxMenu.path).catch((err) => props.onNotify?.(String(err))); setCtxMenu(null); }}>{t("files.ctxReveal")}</button>
-          <button className="ae-ctx-item danger" onClick={() => { const p = ctxMenu.path; const d = ctxMenu.isDir; setCtxMenu(null); void handleDelete(p, d); }}>{t("files.ctxDelete")}</button>
+          }}><TreeIcon name="folder" />{t("files.ctxNewDir")}</button>
+          <button className="ae-ctx-item" onClick={() => { setInlineOp({ mode: "rename", basePath: ctxMenu.path, value: ctxMenu.path }); setCtxMenu(null); }}><TreeIcon name="rename" />{t("files.ctxRename")}</button>
+          <button className="ae-ctx-item" onClick={() => { void navigator.clipboard.writeText(ctxMenu.path); props.onNotify?.(t("files.toastCopiedPath", { path: ctxMenu.path })); setCtxMenu(null); }}><TreeIcon name="copy" />{t("files.ctxCopyRel")}</button>
+          <button className="ae-ctx-item" onClick={() => { void revealInFileManager(ctxMenu.path).catch((err) => props.onNotify?.(String(err))); setCtxMenu(null); }}><TreeIcon name="reveal" />{t("files.ctxReveal")}</button>
+          <div className="ae-ctx-sep" />
+          <button className="ae-ctx-item danger" disabled={busy || props.disabled} onClick={() => requestTrash(ctxMenu)}>
+            <TreeIcon name="trash" />{t("files.ctxDelete")}
+          </button>
         </div>
       )}
     </div>

@@ -710,10 +710,10 @@ export async function renameWorkspacePath(
 }
 
 export async function deleteWorkspacePath(
-  relativePath: string,
-): Promise<{ relativePath: string; recoverablePath: string | null }> {
+  workspaceId: string, relativePath: string, isDir: boolean,
+): Promise<{ relativePath: string; movedToRecycleBin: boolean }> {
   requireTauriHost("Delete path");
-  return invoke("delete_workspace_path", { relativePath });
+  return invoke("delete_workspace_path", { workspaceId, relativePath, isDir });
 }
 
 export async function revealInFileManager(relativePath: string): Promise<void> {
