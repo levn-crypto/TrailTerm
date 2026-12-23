@@ -13,6 +13,7 @@ const IntervalReview = lazy(async () => ({
 interface Props {
   reviewWorkspaceId?: string;
   reviewRoot: string;
+  onOpenFile: (path: string, line: number, col?: number) => void;
   onSwitchReviewWorkspace?: () => void;
   onReviewClose: () => void;
   visible: boolean;
@@ -29,7 +30,7 @@ interface Props {
 const MAX_DOTS = 22;
 
 export function TerminalMessageDirectory({
-  reviewWorkspaceId, reviewRoot, onSwitchReviewWorkspace, onReviewClose,
+  reviewWorkspaceId, reviewRoot, onOpenFile, onSwitchReviewWorkspace, onReviewClose,
   visible, entries, review, onJump, onReturnLive, resumeChoices, resumeError, bindingResume, onBindResume,
 }: Props) {
   const { t, locale } = useI18n();
@@ -134,7 +135,7 @@ export function TerminalMessageDirectory({
                 <p className="ae-term-timeline-record-prompt">{selected.prompt}</p>
                 <div className="ae-term-timeline-record-label">{t("term.timelineAgent")}</div>
                 <Suspense fallback={null}>
-                  <TerminalRecordText text={selected.assistantReply ?? t("term.timelineReplyUnavailable")} />
+                  <TerminalRecordText onOpenFile={onOpenFile} text={selected.assistantReply ?? t("term.timelineReplyUnavailable")} />
                 </Suspense>
               </div>
             </section>

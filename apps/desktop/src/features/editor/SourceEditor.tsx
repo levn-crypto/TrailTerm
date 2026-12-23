@@ -36,6 +36,7 @@ export interface SourceEditorProps {
   conflict?: boolean;
   onCompare?: () => void;
   readOnly?: boolean;
+  preview?: { content?: ReactNode; actions?: ReactNode };
   readOnlyReason?: string | null;
   onSwitchToSource?: () => void;
   baseHash: string;
@@ -242,6 +243,7 @@ export function SourceEditor(props: SourceEditorProps) {
         sourceTextField.init(() => props.text),
         diffCompRef.current.of([]),
         EditorState.readOnly.of(Boolean(props.readOnly)),
+        ...(props.preview ? [EditorView.editable.of(false), EditorView.contentAttributes.of({ tabindex: "0" })] : []),
         keymap.of([
           {
             key: "Mod-s",
@@ -279,7 +281,7 @@ export function SourceEditor(props: SourceEditorProps) {
             return false;
           },
           contextmenu: (event, view) => {
-            if (props.onSwitchToSource) return false;
+            if (props.onSwitchToSource || props.preview) return false;
             event.preventDefault();
             const sel = view.state.selection.main;
             const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -457,7 +459,7 @@ export function SourceEditor(props: SourceEditorProps) {
   }, [props.selectedUtf16]);
 
   useEffect(() => {
-    if (props.onSwitchToSource) return;
+    if (props.onSwitchToSource || props.preview) return;
     const cacheKey = `${props.path}:${props.baseHash}:${cursorLine}`;
     if (blameCacheRef.current.has(cacheKey)) {
       setBlame(blameCacheRef.current.get(cacheKey) ?? null);
@@ -536,6 +538,7 @@ export function SourceEditor(props: SourceEditorProps) {
           {props.onInjectSelection && (
             <button className="ae-btn" style={{ padding: "3px 7px", fontSize: 11 }} title={t("editor.injectTip")} onClick={() => viewRef.current && injectCurrentSelection(viewRef.current)}>{t("editor.injectBtn")}</button>
           )}
+          {props.preview?.actions}
           {props.canPin && props.onTogglePin && (
             <button
               className={`ae-btn ${props.pinned ? "active" : ""}`}
@@ -719,15 +722,15 @@ export function SourceEditor(props: SourceEditorProps) {
         />
       )}
 
-      <div
+      {props.preview?.content ?? <div
         ref={hostRef}
         className="ae-cm-wrap"
         style={{ display: viewMode === "diff" && (props.gitDiff?.hunks.length || props.gitStatus === "U" || props.gitStatus === "A" || props.gitStatus === "?") ? "none" : undefined }}
-      />
+      />}
 
       <div className="ae-drawer-foot" style={{ fontSize: 10.5, gap: 8 }}>
         <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
-          {props.saveStatus || `${props.path} · L${cursorLine}${props.onJumpToSymbol && isGraphSourceFile(props.path) ? ` · ${t("editor.gotoDefHint")}` : ""}`}
+          {props.saveStatus || (props.preview?.content ? props.path : `${props.path} · L${cursorLine}${props.onJumpToSymbol && isGraphSourceFile(props.path) ? ` · ${t("editor.gotoDefHint")}` : ""}`)}
         </span>
         {blame && (
           <button

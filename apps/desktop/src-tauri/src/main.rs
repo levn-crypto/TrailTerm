@@ -533,7 +533,7 @@ fn main() -> ExitCode {
             pty_manager::pty_close,
             pty_manager::pty_list,
             pty_manager::pty_get_recent_output,
-            pty_manager::resolve_terminal_file_link,
+            pty_manager::resolve_file_link,
             pty_manager::save_clipboard_image_temp,
             pty_manager::save_clipboard_text_temp,
             agent_quota::get_pty_agent_quota_cmd,

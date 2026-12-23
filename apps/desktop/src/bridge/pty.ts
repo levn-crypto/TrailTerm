@@ -85,20 +85,24 @@ export interface TerminalFileLink {
   rawPath: string;
   cwdHint?: string;
   line: number;
+  col?: number;
 }
 
-export function resolveTerminalFileLink(workspaceId: string, link: TerminalFileLink) {
-  return invoke<{ workspacePath: string; relativePath: string; linked: boolean }>(
-    "resolve_terminal_file_link",
-    { workspaceId, sessionId: link.sessionId, rawPath: link.rawPath, cwdHint: link.cwdHint ?? null },
+export type FileLink = TerminalFileLink | { source: "drop"; rawPath: string; line: 1; col?: never };
+
+export function resolveFileLink(workspaceId: string, link: FileLink) {
+  const terminal = "sessionId" in link ? link : undefined;
+  return invoke<ArrayBuffer | { workspacePath: string; relativePath: string; linked: boolean }>(
+    "resolve_file_link",
+    { workspaceId, sessionId: terminal?.sessionId ?? null, rawPath: link.rawPath, cwdHint: terminal?.cwdHint ?? null },
   );
 }
 
-export async function saveClipboardImageTemp(pngBase64: string): Promise<string> {
+export async function saveClipboardImageTemp(sessionId: string, pngBase64: string): Promise<string> {
   if (!isTauriHost()) {
     throw new Error("剪贴板截图保存仅在桌面宿主可用");
   }
-  return invoke<string>("save_clipboard_image_temp", { pngBase64 });
+  return invoke<string>("save_clipboard_image_temp", { sessionId, pngBase64 });
 }
 
 export async function saveClipboardTextTemp(text: string): Promise<string> {

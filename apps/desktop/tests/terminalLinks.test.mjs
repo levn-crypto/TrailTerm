@@ -45,7 +45,8 @@ test("shell integration directories stay attached to the lines produced before a
     parser: {registerOscHandler(code,fn){callbacks[code]=fn;return {dispose(){}};}},
     registerMarker:()=>({line,dispose(){}}),
   };
-  const dirs = trackDirectories(term);
+  const seen = [];
+  const dirs = trackDirectories(term, dir => seen.push(dir));
   callbacks[7]("file:///repo");
   line = 12;
   callbacks[7]("file:///repo/sub");
@@ -53,5 +54,70 @@ test("shell integration directories stay attached to the lines produced before a
   assert.equal(dirs.at(11),"/repo");
   assert.equal(dirs.at(25),"D:\\new dir");
   assert.equal(dirs.at(0),undefined);
+  Object.assign(term.buffer.active, {baseY:10,cursorY:10});
+  dirs.checkPrompt();
+  dirs.checkPrompt();
+  term.buffer.active.type = "alternate";
+  callbacks[7]("file:///wrong");
+  assert.deepEqual(seen, ["/repo", "/repo/sub", "D:\\new dir"]);
   dirs.dispose();
+});
+
+test("AI output links multiple files independently without requiring line numbers", () => {
+  const text = "控制台：src/QuotaPaw.Desktop/Live2DConsoleWindow.cs、src/QuotaPaw.Desktop/PetWindow.cs 和 tests/QuotaPaw.Core.Tests/Live2DTests.cs:42";
+  const matches = findFileLinksInLine(text);
+  assert.deepEqual(matches.map(m => [m.rawPath, m.line]), [
+    ["src/QuotaPaw.Desktop/Live2DConsoleWindow.cs", 1],
+    ["src/QuotaPaw.Desktop/PetWindow.cs", 1],
+    ["tests/QuotaPaw.Core.Tests/Live2DTests.cs", 42],
+  ]);
+  assert.equal(text.slice(matches[1].startIndex, matches[1].endIndex), matches[1].rawPath);
+  assert.deepEqual(findFileLinksInLine("src/a.cs src/b.cs:17:2").map(m => m.rawPath), ["src/a.cs", "src/b.cs"]);
+});
+
+test("plain paths handle Windows, Markdown, CJK and quoted spaces", () => {
+  for (const [text, path] of [
+    [String.raw`D:\repo\src\Main.xaml.cs`, String.raw`D:\repo\src\Main.xaml.cs`],
+    ["`src/QuotaPaw.Desktop/Live2DView.cs`。", "src/QuotaPaw.Desktop/Live2DView.cs"],
+    ["查看（./源码/组件.tsx）", "./源码/组件.tsx"],
+    ['"my folder/Hello World.cs"', "my folder/Hello World.cs"],
+    ["README.md", "README.md"],
+    ["[控制台](src/ui/App.cs#L23)", "src/ui/App.cs"],
+  ]) {
+    const found = findFileLinksInLine(text);
+    assert.deepEqual(found.map(m => m.rawPath), [path], text);
+    assert.equal(found[0].line, text.includes("#L") ? 23 : 1);
+  }
+});
+
+test("URLs, dotted prose and directory names do not turn into file previews", () => {
+  for (const text of ["https://example.com/src/App.cs", "https://example.org/a/README.md:5",
+    "see example.com or System.Windows.Media", "v2.0.1", "src/QuotaPaw.Desktop/", "user@foo.rs",
+    "https://host.test/?path=src/a.ts", "file://server/share/a.cs"]) {
+    assert.deepEqual(findFileLinksInLine(text), [], text);
+  }
+});
+
+test("source locations inside quotes, C# diagnostics and local file URIs", () => {
+  for (const [text, path, line] of [
+    ["`src/App.cs:42`", "src/App.cs", 42],
+    ['"src/App.cs:31:5"', "src/App.cs", 31],
+    ["'file name.cs'#L13", "file name.cs", 13],
+    ["App.cs(32,7): error CS0001", "App.cs", 32],
+    ["src/App.cs:line 28", "src/App.cs", 28],
+    [String.raw`C:\work\my files\view.cs`, String.raw`C:\work\my files\view.cs`, 1],
+    ["file:///D:/my%20files/App.cs#L5", "D:/my files/App.cs", 5],
+    ["[App.cs](src/ui/App.cs#L22)", "src/ui/App.cs", 22],
+  ]) {
+    assert.deepEqual(findFileLinksInLine(text).map(m => [m.rawPath,m.line]), [[path,line]], text);
+  }
+  assert.equal(findFileLinksInLine("App.cs(32,7)")[0].col, 7);
+});
+
+test("external and malformed links cannot fall back to a misleading local filename", () => {
+  for (const input of ["[App.cs](https://example.com/App.cs)", "file://server/share/a.cs",
+    "file:///D:/bad%XX/a.ts", "file:///D:/bad%00/a.ts", "https://host/path?q=file:///D:/x.cs",
+    "file:////server/share/file.cs", "ftp://host/path/file.cs:22"]) {
+    assert.deepEqual(findFileLinksInLine(input), [], input);
+  }
 });

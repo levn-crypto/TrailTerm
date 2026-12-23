@@ -1,4 +1,4 @@
-import type { TerminalFileLink } from "../bridge/pty";
+import type { FileLink, TerminalFileLink } from "../bridge/pty";
 import type { GraphFilterKind } from "../features/graph/StarMapHudBars";
 import type { SearchRequest } from "../features/search/replacePreview";
 
@@ -31,7 +31,7 @@ export function renamedRecent(paths: string[], change: PathRename) {
 }
 
 export function renamedNavigation(nav: { stack: NavPoint[]; index: number }, change: PathRename) {
-  return { ...nav, stack: nav.stack.map(point => point.workspacePath ? point :
+  return { ...nav, stack: nav.stack.map(point => point.workspacePath || point.previewLink ? point :
     { ...point, path: renamedPath(point.path, change) }) };
 }
 
@@ -55,11 +55,29 @@ export interface NavPoint {
   origin?: NavOrigin;
   workspacePath?: string;
   terminalSource?: TerminalFileLink;
+  previewLink?: FileLink;
   position?: { anchor: number; head: number; top: number; left: number };
   startByte?: number;
   endByte?: number;
   line?: number;
+  col?: number;
   search?: boolean;
+}
+
+// Editor offsets count UTF-16 units, including the CR in a CRLF source.
+export function sourceSelection(text: string, line: number, span = 1, col?: number) {
+  const lines = text.split("\n");
+  const index = Math.max(0, Math.min(lines.length - 1, line - 1));
+  let start = 0;
+  for (let i = 0; i < index; i++) start += lines[i].length + 1;
+  if (col !== undefined) {
+    const value = lines[index].replace(/\r$/, "");
+    let offset = Math.min(value.length, Math.max(0, col - 1));
+    if (offset > 0 && /[\uDC00-\uDFFF]/.test(value.charAt(offset))) offset--;
+    return { start: start + offset, end: start + offset, line: index + 1, col: offset + 1 };
+  }
+  const selected = lines.slice(index, index + span).join("\n").replace(/\r$/, "");
+  return { start, end: start + selected.length, line: index + 1, col: 1 };
 }
 
 export function dropUnavailable(nav: { stack: NavPoint[]; index: number }, target: number) {
@@ -80,9 +98,10 @@ export function withPosition(stack: NavPoint[], index: number, position?: NavPoi
 export function appendPoint(stack: NavPoint[], index: number, point: NavPoint) {
   const last = stack[index];
   if (last && !last.origin && !point.origin && last.workspacePath === point.workspacePath &&
+      !last.previewLink && !point.previewLink &&
       last.terminalSource?.sessionId === point.terminalSource?.sessionId &&
       last.path === point.path && last.startByte === point.startByte &&
-      last.endByte === point.endByte && last.line === point.line && last.search === point.search) {
+      last.endByte === point.endByte && last.line === point.line && last.col === point.col && last.search === point.search) {
     return { stack, index };
   }
   const next = [...stack.slice(0, index + 1), point].slice(-50);
@@ -95,7 +114,7 @@ export function visitSource(stack: NavPoint[], index: number, point: NavPoint, o
   if (previous && !previous.origin && stack[index - 1]?.origin?.page === origin.page &&
       previous.workspacePath === point.workspacePath && previous.path === point.path &&
       previous.startByte === point.startByte && previous.endByte === point.endByte &&
-      previous.line === point.line && origin.page !== "terminal") {
+      previous.line === point.line && previous.col === point.col && origin.page !== "terminal") {
     const updated = stack.slice();
     updated[index - 1] = { ...stack[index - 1], origin };
     return { stack: updated, index };

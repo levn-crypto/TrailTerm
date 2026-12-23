@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   getActiveWorkspace,
   reviewNoteSource,
@@ -26,6 +27,7 @@ import {
   type Utf16RangeDto,
 } from "../bridge/commands";
 import { ErrorBoundary } from "./ErrorBoundary";
+const TerminalFilePreview = lazy(() => import("../features/terminal/TerminalFilePreview"));
 const McpHealthPopover = lazy(async () => ({
   default: (await import("./McpHealthPopover")).McpHealthPopover,
 }));
@@ -33,7 +35,7 @@ const SettingsPopover = lazy(async () => ({
   default: (await import("./SettingsPopover")).SettingsPopover,
 }));
 import { useI18n } from "../i18n";
-import { resolveTerminalFileLink, type TerminalFileLink } from "../bridge/pty";
+import { resolveFileLink, type FileLink, type TerminalFileLink } from "../bridge/pty";
 import {
   applySplitterDrag,
   computeEffectiveWidths,
@@ -113,7 +115,8 @@ const DraftDialog = lazy(async () => ({
 
 type DrawerKind = "files" | "search" | null;
 type GraphMode = "project" | "file" | "api" | "diff";
-import { appendPoint, dropUnavailable, visitSource, withPosition, renamedNavigation, renamedPath, renamedRecent, type NavPoint, type NavOrigin, type SearchLocation, type PathRename } from "./continuity";
+import { appendPoint, sourceSelection, dropUnavailable, visitSource, withPosition, renamedNavigation, renamedPath, renamedRecent, type NavPoint, type NavOrigin, type SearchLocation, type PathRename } from "./continuity";
+import { formatDroppedTerminalPaths, resolveDropTarget, type DropTarget, type TerminalDropZone } from "./fileDrop";
 import { FileImpactContext } from "../features/git/FileImpactContext";
 const FileImpactDialog = lazy(async () => ({
   default: (await import("../features/git/FileImpactDialog")).FileImpactDialog,
@@ -125,6 +128,8 @@ const SourceEndpointDialog = lazy(async () => ({
 }));
 import type Sigma from "sigma";
 import { hitKey } from "../features/search/replacePreview";
+
+type FileLocation = Pick<TerminalFileLink, "line" | "col">;
 
 const GraphView = lazy(async () => ({ default: (await import("../features/graph/GraphView")).GraphView }));
 const SourceEditor = lazy(async () => ({ default: (await import("../features/editor/SourceEditor")).SourceEditor }));
@@ -169,7 +174,11 @@ export function App() {
   const [graphMode, setGraphMode] = useState<GraphMode>("project");
   const graphModeRef = useRef(graphMode);
   graphModeRef.current = graphMode;
-  const [peekOpen, setPeekOpen] = useState(false);
+  const [dropState, setDropState] = useState<{ target: DropTarget; hasTerminal: boolean } | null>(null);
+  const previewPillRef = useRef<HTMLDivElement>(null);
+  const [peek, setPeek] = useState<"document" | { link: FileLink; bytes: ArrayBuffer; ticket: number } | null>(null);
+  const peekOpen = peek !== null;
+  const filePreview = peek === "document" ? null : peek;
   const [peekPinned, setPeekPinned] = useState(false);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
 
@@ -361,7 +370,7 @@ export function App() {
       });
     });
     ++documentRequest.current;
-    setPeekOpen(false);
+    setPeek(null);
     setGitOpen(false);
     setGraphOpen(true);
     setGraphMode("api");
@@ -493,7 +502,7 @@ export function App() {
     restoredId: string,
     deferGraph: boolean,
     resumePath?: string,
-    resumeLine?: number,
+    resumeLocation?: FileLocation,
     preserveLayout = false,
   ) {
     const ticket = documentRequest.current;
@@ -510,9 +519,9 @@ export function App() {
     setRecentFiles(saved.recentFiles.slice(0, 3));
     if (preserveLayout) {
       if (resumePath) {
-        void openFileInPeek(resumePath, undefined, false, undefined, resumeLine);
+        void openFileInPeek(resumePath, undefined, false, undefined, resumeLocation);
       } else {
-        setPeekOpen(false);
+        setPeek(null);
       }
       if (graphOpenRef.current) {
         if (graphModeRef.current === "api") void openEndpointChain();
@@ -527,11 +536,11 @@ export function App() {
     setGraphOpen(shouldOpenGraph);
     setGraphMode(saved.graphMode || "project");
     if (resumePath) {
-      void openFileInPeek(resumePath, undefined, false, undefined, resumeLine);
+      void openFileInPeek(resumePath, undefined, false, undefined, resumeLocation);
     } else if (saved.peekOpen && saved.activeFile) {
       void openFileInPeek(saved.activeFile, undefined, true);
     } else {
-      setPeekOpen(false);
+      setPeek(null);
     }
     if (shouldOpenGraph) {
       if (saved.graphMode === "api") void openEndpointChain();
@@ -633,7 +642,7 @@ export function App() {
     setSaveStatus("");
     if (!disk || disk.workspaceId !== owner || disk.relativePath !== path) {
       setDoc(null);
-      setPeekOpen(false);
+      setPeek(null);
       notify(t("files.renameReopenFailed", { path }));
       return;
     }
@@ -685,29 +694,138 @@ export function App() {
     };
   }, [runtimeMode, drafts]);
 
-  async function openTerminalFile(link: TerminalFileLink, switchToSource = false) {
+  function measureDropTarget(position: { x: number; y: number }): { target: DropTarget; hasTerminal: boolean } {
+    const zones: TerminalDropZone[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>("[data-terminal-drop-id]")) {
+      const id = el.dataset.terminalDropId;
+      if (!id) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      zones.push({
+        sessionId: id,
+        title: el.dataset.terminalDropTitle || id,
+        rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+      });
+    }
+    const modalOpen = Boolean(document.querySelector(".ae-modal-backdrop, dialog[open], .ae-quick-open-backdrop"));
+    const pill = previewPillRef.current?.getBoundingClientRect();
+    const pillRect = pill && pill.width > 0 && pill.height > 0
+      ? { left: pill.left, top: pill.top, right: pill.right, bottom: pill.bottom }
+      : null;
+    return {
+      target: resolveDropTarget(position, window.devicePixelRatio || 1, zones, pillRect, modalOpen),
+      hasTerminal: !modalOpen && zones.length > 0,
+    };
+  }
+
+  function sameDropState(
+    prev: { target: DropTarget; hasTerminal: boolean } | null,
+    next: { target: DropTarget; hasTerminal: boolean },
+  ): boolean {
+    if (!prev || prev.hasTerminal !== next.hasTerminal || prev.target.kind !== next.target.kind) return false;
+    if (prev.target.kind === "preview" || next.target.kind === "preview") return true;
+    return (
+      prev.target.sessionId === next.target.sessionId &&
+      prev.target.rect.left === next.target.rect.left &&
+      prev.target.rect.top === next.target.rect.top &&
+      prev.target.rect.right === next.target.rect.right &&
+      prev.target.rect.bottom === next.target.rect.bottom
+    );
+  }
+
+  const onFileDrop = useEffectEvent((paths: string[], target: DropTarget) => {
+    if (!paths.length) return;
+    if (target.kind === "terminal") {
+      const formatted = formatDroppedTerminalPaths(paths);
+      if (!formatted) return;
+      void ptyInjectorRef.current?.(formatted, target.sessionId).then((ok) => {
+        if (ok) notify(t("term.droppedFiles", { count: paths.length, target: target.title }));
+      });
+      return;
+    }
+    if (!workspace || savePending.current) {
+      notify(t("files.dropBusy"));
+      return;
+    }
+    if (paths.length > 1) notify(t("files.dropFirst"));
+    void openFileLink({ source: "drop", rawPath: paths[0], line: 1 });
+  });
+
+  useEffect(() => {
+    if (runtimeMode !== "tauri-core") return;
+    let active = true;
+    const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!active) return;
+      if (payload.type === "leave") {
+        setDropState(null);
+        return;
+      }
+      if (payload.type === "drop") {
+        const { target } = measureDropTarget(payload.position);
+        setDropState(null);
+        onFileDrop(payload.paths, target);
+        return;
+      }
+      const next = measureDropTarget(payload.position);
+      setDropState((prev) => (sameDropState(prev, next) ? prev : next));
+    });
+    return () => {
+      active = false;
+      void listener.then(unlisten => unlisten());
+    };
+  }, [runtimeMode]);
+
+  async function openFileLink(link: FileLink, switchToSource = false, replay?: number) {
     if (!workspace || savePending.current) return;
     const ticket = ++documentRequest.current;
     try {
-      const target = await resolveTerminalFileLink(workspace.workspaceId, link);
+      const terminal = "sessionId" in link ? link : undefined;
+      const origin: NavOrigin | undefined = terminal ? { page: "terminal", sessionId: terminal.sessionId } : undefined;
+      const target = await resolveFileLink(workspace.workspaceId, link);
       if (ticket !== documentRequest.current || savePending.current) return;
+      if (!terminal) {
+        setGraphFull(false);
+        setQuickOpenVisible(false);
+      }
+      if (target instanceof ArrayBuffer) {
+        // Use the file pane without creating an editable workspace document.
+        // Navigation retains only the source link, never the file contents.
+        const position = capturePosition.current?.();
+        setNavigation(prev => {
+          const stack = withPosition(prev.stack, prev.index, position);
+          if (replay !== undefined) return { stack, index: replay };
+          return visitSource(stack, prev.index, { path: link.rawPath, previewLink: link }, origin);
+        });
+        ++diskRequest.current;
+        setDoc(null);
+        setSelUtf16(null);
+        setRestorePosition(replay === undefined ? undefined : navStack[replay]?.position);
+        setGitOpen(false);
+        setPeekFromGit(false);
+        setPeek({ link, bytes: target, ticket });
+        return;
+      }
       if (switchToSource && target.linked) {
         const next = await openLocalWorkspace(target.workspacePath);
-        onWorkspaceSwitched(next, target.relativePath, link.line);
+        onWorkspaceSwitched(next, target.relativePath, link);
         return;
       }
       setPeekFromGit(false);
-      await openFileInPeek(target.relativePath, undefined, { page: "terminal", sessionId: link.sessionId },
-        target.linked ? target.workspacePath : undefined, link.line, undefined, target.linked ? link : undefined);
+      await openFileInPeek(target.relativePath, undefined, origin ?? false,
+        target.linked ? target.workspacePath : undefined, terminal, undefined, target.linked ? terminal : undefined);
     } catch (err) {
       if (ticket !== documentRequest.current) return;
       switch (String(err)) {
         case "workspace_changed": notify(t("term.linkChanged")); break;
         case "session_missing":
         case "not_linked": notify(t("term.linkUnavailable")); break;
-        case "sensitive":
-        case "outside": notify(t("term.linkBlocked")); break;
-        default: notify(t("term.linkMissing"));
+        case "image_unavailable": notify(t("term.imageUnavailable")); break;
+        case "not_file": notify(t("files.notFile")); break;
+        case "external_missing": notify(t("term.previewMissing")); break;
+        case "preview_large": notify(t("term.previewLarge")); break;
+        case "outside":
+        case "sensitive": notify(t("term.linkBlocked")); break;
+        default: notify(t("sessionId" in link ? "term.linkMissing" : "term.previewMissing"));
       }
     }
   }
@@ -717,13 +835,16 @@ export function App() {
     range?: { startByte: number; endByte: number },
     navigation: boolean | "search" | "graph" | "git" | NavOrigin | { index: number } = false,
     targetWorkspacePath?: string,
-    target?: number | ReviewNote,
+    target?: number | ReviewNote | FileLocation,
     snapshot?: { id: string; node: string },
     terminalSource?: TerminalFileLink,
   ) {
     if (savePending.current) return;
     const ticket = ++documentRequest.current;
-    const targetLine = typeof target === "number" ? target : target?.issue?.suggestedLine ?? target?.startLine;
+    const note = typeof target === "object" && "startLine" in target ? target : undefined;
+    const location = typeof target === "object" && "line" in target ? target : undefined;
+    const targetLine = typeof target === "number" ? target : location?.line ?? note?.issue?.suggestedLine ?? note?.startLine;
+    const targetCol = location?.col;
     const replay = typeof navigation === "object" && "index" in navigation ? navigation.index : undefined;
     const origin: NavOrigin | undefined = navigation === "graph" ? {
       page: "graph", topology: displayedGraph?.topologyHash, nodeId: selectedNode?.id,
@@ -765,7 +886,7 @@ export function App() {
       setDoc(terminalSource ? { ...opened, terminalSource } : opened);
       setSaveStatus("");
       setGitOpen(false);
-      setPeekOpen(true);
+      setPeek("document");
       if (!isCrossRepo) {
         setRecentFiles((prev) => [opened.relativePath, ...prev.filter((p) => p !== opened.relativePath)].slice(0, 3));
       }
@@ -779,7 +900,7 @@ export function App() {
           if (replay !== undefined) return { stack, index: replay };
           return visitSource(stack, prev.index, {
             path: opened.relativePath, startByte: range?.startByte, endByte: range?.endByte,
-            line: targetLine, search: navigation === "search",
+            line: targetLine, col: targetCol, search: navigation === "search",
             workspacePath: isCrossRepo ? targetWorkspacePath : undefined, terminalSource,
           }, origin);
         });
@@ -787,13 +908,9 @@ export function App() {
       setSelUtf16(null);
       if (restored) return;
       if (targetLine !== undefined) {
-        const lines = (drafts.get(keyOf(opened))?.text ?? opened.text).split("\n");
-        const index = Math.max(0, Math.min(lines.length - 1, targetLine - 1));
-        let start = 0;
-        for (let i = 0; i < index; i++) start += lines[i].length + 1;
-        const span = typeof target === "object" ? target.endLine - target.startLine + 1 : 1;
-        const selected = lines.slice(index, index + span).join("\n").replace(/\r$/, "");
-        setSelUtf16({ start, end: start + selected.length, line: index + 1, col: 1 });
+        const text = drafts.get(keyOf(opened))?.text ?? opened.text;
+        const span = note ? note.endLine - note.startLine + 1 : 1;
+        setSelUtf16(sourceSelection(text, targetLine, span, targetCol));
       } else if (range) {
         const mapped = capturedRange ?? await resolveByteRange(opened.text, range.startByte, range.endByte);
         if (ticket === documentRequest.current) {
@@ -815,6 +932,10 @@ export function App() {
     const nextIdx = navIdx + delta;
     if (nextIdx < 0 || nextIdx >= navStack.length) return;
     const pt = navStack[nextIdx];
+    if (pt.previewLink) {
+      await openFileLink(pt.previewLink, false, nextIdx);
+      return;
+    }
     const origin = pt.origin;
     if (origin) {
       if (origin.page === "terminal" && !focusSessionRef.current?.(origin.sessionId)) {
@@ -825,7 +946,7 @@ export function App() {
       ++documentRequest.current;
       const position = capturePosition.current?.();
       setNavigation(prev => ({ stack: withPosition(prev.stack, prev.index, position), index: nextIdx }));
-      setPeekOpen(false);
+      setPeek(null);
       setGitOpen(origin.page === "git");
       setGraphFull(false);
       if (origin.page === "search") {
@@ -850,7 +971,8 @@ export function App() {
       return;
     }
     const range = pt.startByte !== undefined && pt.endByte !== undefined ? { startByte: pt.startByte, endByte: pt.endByte } : undefined;
-    await openFileInPeek(pt.path, range, { index: nextIdx }, pt.workspacePath, pt.line, undefined, pt.terminalSource);
+    const location = pt.line === undefined ? undefined : { line: pt.line, col: pt.col };
+    await openFileInPeek(pt.path, range, { index: nextIdx }, pt.workspacePath, location, undefined, pt.terminalSource);
   }
 
   async function saveDraft(item: Draft, reviewedDisk?: DocumentDto): Promise<boolean> {
@@ -979,14 +1101,14 @@ export function App() {
       ++diskRequest.current;
       setDoc(disk);
       setSaveStatus("");
-      if (!disk) setPeekOpen(false);
+      if (!disk) setPeek(null);
     }
     setDraftDialog(null);
   }
 
   async function focusFileInGraph(rel: string) {
     setGitOpen(false);
-    if (!peekPinned) setPeekOpen(false);
+    if (!peekPinned) setPeek(null);
     setGraphOpen(true);
     setGraphMode("file");
     const ticket = ++graphRequest.current;
@@ -1017,7 +1139,7 @@ export function App() {
 
   async function focusSymbolInGraph(sym: SymbolSummaryDto) {
     setGitOpen(false);
-    if (!peekPinned) setPeekOpen(false);
+    if (!peekPinned) setPeek(null);
     setGraphOpen(true);
     const ticket = ++graphRequest.current;
     setGraphLoading(true);
@@ -1220,7 +1342,7 @@ export function App() {
       setSelectedNode(null);
       setContextTarget(null);
       setGitOpen(false);
-      setPeekOpen(false);
+      setPeek(null);
       setGraphOpen(true);
       notify(t("trace.summary", { parsed: result.frames.length + result.filteredExternalFrames,
         matched: result.frames.filter(frame => frame.relativePath).length }));
@@ -1257,16 +1379,16 @@ export function App() {
       if (next) {
         setGitInitialTab("changes");
         setGitHighlightHash(null);
-        setPeekOpen(false);
+        setPeek(null);
       }
       return next;
     });
   }
 
   function toggleGraph() {
-    if (graphOpen && (gitOpen || (peekOpen && doc && !peekPinned))) {
+    if (graphOpen && (gitOpen || (peekOpen && !peekPinned))) {
       setGitOpen(false);
-      setPeekOpen(false);
+      setPeek(null);
       return;
     }
     setGraphOpen((prev) => {
@@ -1280,7 +1402,7 @@ export function App() {
 
   function pureTerminal() {
     setDrawer(null);
-    setPeekOpen(false);
+    setPeek(null);
     setGitOpen(false);
     setGraphOpen(false);
     setGraphFull(false);
@@ -1289,6 +1411,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Disabling a pending dialog's buttons can move focus back to the body.
+      if (document.querySelector("dialog:modal")) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         setQuickOpenVisible((v) => !v);
@@ -1319,7 +1443,7 @@ export function App() {
         if (mcpOpen) { setMcpOpen(false); return; }
         if (wsPickerOpen) { setWsPickerOpen(false); return; }
         if (gitOpen) { setGitOpen(false); return; }
-        if (peekOpen) { setPeekOpen(false); return; }
+        if (peekOpen) { setPeek(null); return; }
         return;
       }
       const el = document.activeElement as HTMLElement | null;
@@ -1346,7 +1470,7 @@ export function App() {
 
   const gitChangedCount = Object.keys(gitModMap).length;
   const hasDrawer = Boolean(drawer) && !graphFull;
-  const hasDocPeek = Boolean(peekOpen && doc) && !gitOpen;
+  const hasDocPeek = peekOpen && Boolean(filePreview || doc) && !gitOpen;
   const showPinnedPeek = hasDocPeek && peekPinned && graphOpen && !graphFull;
   const showOverlayPeek = hasDocPeek && !showPinnedPeek;
   const hasRightPane = graphOpen || showOverlayPeek || gitOpen;
@@ -1385,7 +1509,24 @@ export function App() {
     notify(t("settings.widthsResetToast"));
   }
 
-  const sourceEditorNode = doc ? (
+  const peekControls = {
+    capturePosition, restorePosition,
+    canGoBack: navIdx > 0,
+    canGoForward: navIdx >= 0 && navIdx < navStack.length - 1,
+    onNavigateBack: () => void navigateStep(-1),
+    onNavigateForward: () => void navigateStep(1),
+    overGraph: showOverlayPeek && graphOpen,
+    pinned: peekPinned,
+    canPin: graphOpen && !graphFull,
+    onTogglePin: () => setPeekPinned(p => !p),
+    onClose: () => setPeek(null),
+  };
+  const sourceEditorNode = filePreview ? (
+    <Suspense fallback={<div className="ae-empty-hint">{t("common.loading")}</div>}>
+      <TerminalFilePreview key={filePreview.ticket} link={filePreview.link} bytes={filePreview.bytes}
+        {...peekControls} />
+    </Suspense>
+  ) : doc ? (
     <Suspense fallback={<div className="ae-empty-hint">{t("common.loading")}</div>}>
       <SourceEditor
       key={keyOf(doc)}
@@ -1394,31 +1535,23 @@ export function App() {
       dirty={dirty}
       dirtyPaths={localDrafts.map((item) => item.base.relativePath)}
       positionSlot={() => drafts.positionSlot(keyOf(doc))}
-      capturePosition={capturePosition}
-      restorePosition={restorePosition}
       conflict={draft?.conflict}
       onCompare={() => { if (draft) void compareDraft(draft); }}
       readOnly={Boolean(doc.readOnly || draftLimit)}
       readOnlyReason={doc.terminalSource ? t("term.linkPreview", { path: doc.relativePath })
         : draftLimit ? t("draft.limit", { count: MAX_DRAFTS }) : doc.readOnlyReason}
-      onSwitchToSource={doc.terminalSource ? () => void openTerminalFile(doc.terminalSource!, true) : undefined}
+      onSwitchToSource={doc.terminalSource ? () => void openFileLink(doc.terminalSource!, true) : undefined}
       baseHash={doc.baseHash}
       revision={doc.documentRevision}
       newline={doc.newline}
       recentFiles={recentFiles}
-      canGoBack={navIdx > 0}
-      canGoForward={navIdx >= 0 && navIdx < navStack.length - 1}
       selectedUtf16={selUtf16}
       saveStatus={saveStatus}
       saving={saving}
-      overGraph={showOverlayPeek && graphOpen}
-      pinned={peekPinned}
-      canPin={graphOpen && !graphFull}
-      onTogglePin={() => setPeekPinned((p) => !p)}
       onOpenCommitHistory={(hash) => {
         setGitHighlightHash(hash);
         setGitInitialTab("history");
-        setPeekOpen(false);
+        setPeek(null);
         setGitOpen(true);
       }}
       onOpenFunctionHistory={runtimeMode === "tauri-core" && !doc.terminalSource ? setFunctionHistory : undefined}
@@ -1435,23 +1568,21 @@ export function App() {
       reviewNoteActions={reviewNoteActions}
       onBackToGit={peekFromGit || gitModMap[doc.relativePath] || reviewNotes.length ? () => {
         if (navStack[navIdx - 1]?.origin?.page === "git") void navigateStep(-1);
-        else { setPeekOpen(false); setPeekFromGit(false); setGitOpen(true); }
+        else { setPeek(null); setPeekFromGit(false); setGitOpen(true); }
       } : undefined}
       onChangeText={(next) => {
         if (workspace && !draftLimit) drafts.edit(doc, workspace, next, savePending.current);
       }}
       onSave={handleSave}
       onSwitchRecent={(rel) => void openFileInPeek(rel)}
-      onNavigateBack={() => void navigateStep(-1)}
-      onNavigateForward={() => void navigateStep(1)}
       onJumpToSymbol={doc.terminalSource ? undefined : (sym) => void openFileInPeek(sym.file, { startByte: sym.byteStart, endByte: sym.byteEnd })}
-      onFocusFileGraph={doc.terminalSource ? undefined : (rel) => { setPeekOpen(false); void focusFileInGraph(rel); }}
+      onFocusFileGraph={doc.terminalSource ? undefined : (rel) => { setPeek(null); void focusFileInGraph(rel); }}
       onEndpointAtSource={runtimeMode === "tauri-core" && doc.workspaceId === workspace?.workspaceId &&
         !doc.terminalSource && !doc.readOnly ? offset => setSourceLookup({
           workspaceId: doc.workspaceId, path: doc.relativePath, text: bufferText, baseHash: doc.baseHash, offset, dirty,
         }) : undefined}
       onInjectSelection={doc.terminalSource ? undefined : (refText) => injectToTerminal(refText)}
-      onClose={() => setPeekOpen(false)}
+      {...peekControls}
       onNotify={notify}
     />
     </Suspense>
@@ -1488,12 +1619,12 @@ export function App() {
       await openFileInPeek(path, undefined, true);
     } else {
       setDoc(null);
-      setPeekOpen(false);
+      setPeek(null);
       setSelUtf16(null);
     }
   }
 
-  function onWorkspaceSwitched(next: ActiveWorkspaceDto, resumePath?: string, resumeLine?: number) {
+  function onWorkspaceSwitched(next: ActiveWorkspaceDto, resumePath?: string, resumeLocation?: FileLocation) {
     ++graphRequest.current;
     ++documentRequest.current;
     ++diskRequest.current;
@@ -1521,7 +1652,7 @@ export function App() {
     setPeekFromGit(false);
     setSaveStatus("");
     setTerminalDraft("");
-    setPeekOpen(false);
+    setPeek(null);
     setNavigation({ stack: [], index: -1 });
     setSearchReturn(undefined);
     setRestorePosition(undefined);
@@ -1529,7 +1660,7 @@ export function App() {
     ++checkingNotes.current;
     setCheckedNotes(undefined);
     setNoteTerminalId(undefined);
-    void hydrateWorkspace(next.workspaceId, false, resumePath, resumeLine, true);
+    void hydrateWorkspace(next.workspaceId, false, resumePath, resumeLocation, true);
   }
 
   const branchLabel = gitMeta.isGitRepo ? gitMeta.branch || "Git" : "Git";
@@ -1770,7 +1901,7 @@ export function App() {
             onOpenDrawer={(k) => toggleDrawer(k)}
             onOpenGraph={toggleGraph}
             onOpenToolsModal={(k) => setToolsModal(k)}
-            onOpenFileAtLine={link => void openTerminalFile(link)}
+            onOpenFileAtLine={link => void openFileLink(link)}
             onTraceSelection={(id, text) => void traceSelection(id, text)}
             onSwitchWorkspacePath={(targetPath) => {
               if (savePending.current) {
@@ -2110,7 +2241,7 @@ export function App() {
                 void openFileInPeek(item.relativePath);
                 return;
               }
-              if (!peekPinned) setPeekOpen(false);
+              if (!peekPinned) setPeek(null);
               if (item.kind === "endpoint") {
                 setGraphOpen(true);
                 setGraphMode("api");
@@ -2225,6 +2356,39 @@ export function App() {
             revision={watcherVersion} onClose={() => setImpactTarget(null)}
             onOpenSource={(node) => { setImpactTarget(null); void openGraphNodeSource(node); }} />
         </Suspense>
+      )}
+      {dropState && (
+        <>
+          {dropState.target.kind === "terminal" ? (
+            <div
+              className="ae-file-drop ae-file-drop-term"
+              style={{
+                left: dropState.target.rect.left + 4,
+                top: dropState.target.rect.top + 4,
+                width: Math.max(0, dropState.target.rect.right - dropState.target.rect.left - 8),
+                height: Math.max(0, dropState.target.rect.bottom - dropState.target.rect.top - 8),
+                right: "auto",
+                bottom: "auto",
+              }}
+              aria-hidden="true"
+            >
+              <span>{t("term.dropInject", { target: dropState.target.title })}</span>
+            </div>
+          ) : (
+            <div className="ae-file-drop" aria-hidden="true">
+              <span>{t("files.dropOpen")}</span>
+            </div>
+          )}
+          {dropState.hasTerminal && (
+            <div
+              ref={previewPillRef}
+              className={`ae-file-drop-pill ${dropState.target.kind === "preview" ? "active" : ""}`}
+              aria-hidden="true"
+            >
+              {t("files.dropHerePreview")}
+            </div>
+          )}
+        </>
       )}
       {toast && <div className="ae-hud ae-toast">{toast}</div>}
     </div>

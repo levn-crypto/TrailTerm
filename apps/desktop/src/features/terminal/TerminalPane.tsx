@@ -39,8 +39,11 @@ export interface TerminalPaneProps {
   onSwitchReviewWorkspace?: () => void;
   sessionId: string;
   cwd: string;
+  displayCwd: string;
+  onDirectory: (dir: string) => void;
   shell?: string;
   activeAgent?: string | null;
+  live?: boolean;
   visible: boolean;
   active: boolean;
   splitMode: boolean;
@@ -110,7 +113,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           if (imgType) {
             const blob = await ci.getType(imgType);
             const b64 = await imageBlobToPngBase64(blob);
-            const quotedPath = await saveClipboardImageTemp(b64);
+            const quotedPath = await saveClipboardImageTemp(props.sessionId, b64);
             const safe = await ptyInjectText(props.sessionId, `${quotedPath} `);
             notifyRef.current(tRef.current("term.pastedImg", { path: safe }));
             return;
@@ -163,7 +166,6 @@ export function TerminalPane(props: TerminalPaneProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [useRegex, setUseRegex] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
   const [termTheme, setTermTheme] = useState<TerminalThemeKind>(() => loadTerminalThemeKind());
 
   const openFileRef = useRef(props.onOpenFileAtLine);
@@ -222,7 +224,11 @@ export function TerminalPane(props: TerminalPaneProps) {
       if (timelineRef.current.review?.mode !== "record") timelineRef.current.observeInput(data);
       void ptyWrite(props.sessionId, data);
     });
-    const timelineDisp = term.onWriteParsed(() => timelineRef.current.checkTerminalPosition());
+    const directories = trackDirectories(term, props.onDirectory);
+    const timelineDisp = term.onWriteParsed(() => {
+      timelineRef.current.checkTerminalPosition();
+      directories.checkPrompt();
+    });
 
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
@@ -266,7 +272,6 @@ export function TerminalPane(props: TerminalPaneProps) {
       return true;
     });
 
-    const directories = trackDirectories(term);
     const linkDisp = term.registerLinkProvider({
       provideLinks(bufferLineNumber, callback) {
         const matches = linksOnRow(term.buffer.active, bufferLineNumber - 1, term.cols);
@@ -274,10 +279,10 @@ export function TerminalPane(props: TerminalPaneProps) {
           range: m.range,
           text: m.text,
           activate(event) {
-            if (!event.ctrlKey && !event.metaKey) return;
+            if (!event.isTrusted || event.button !== 0 || event.shiftKey || event.altKey || term.hasSelection()) return;
             openFileRef.current({
               sessionId: props.sessionId, rawPath: m.rawPath,
-              cwdHint: directories.at(m.range.start.y - 1), line: m.line,
+              cwdHint: directories.at(m.range.start.y - 1) ?? props.cwd, line: m.line, col: m.col,
             });
           },
         })));
@@ -295,7 +300,7 @@ export function TerminalPane(props: TerminalPaneProps) {
             ev.preventDefault();
             ev.stopPropagation();
             void imageBlobToPngBase64(blob)
-              .then((b64) => saveClipboardImageTemp(b64))
+              .then((b64) => saveClipboardImageTemp(props.sessionId, b64))
               .then((quotedPath) => ptyInjectText(props.sessionId, `${quotedPath} `))
               .then((safe) => notifyRef.current(tRef.current("term.pastedImg", { path: safe })))
               .catch((err) => notifyRef.current(err instanceof Error ? err.message : String(err)));
@@ -422,29 +427,12 @@ export function TerminalPane(props: TerminalPaneProps) {
     if (!found) notifyRef.current(tRef.current("term.noMatch", { query: searchQuery }));
   }
 
-  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    setDragOver(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length === 0) return;
-    const names = files
-      .map((f) => {
-        const raw = (f as File & { path?: string }).path || f.name;
-        return /\s/.test(raw) ? `'${raw.replace(/'/g, "''")}'` : raw;
-      })
-      .join(" ");
-    if (names) {
-      void ptyInjectText(props.sessionId, `${names} `).then(() => {
-        notifyRef.current(tRef.current("term.droppedFiles", { count: files.length }));
-        termRef.current?.focus();
-      });
-    }
-  }
-
   return (
     <div
-      className={`ae-term-pane theme-${termTheme} ${props.active && props.splitMode ? "split-active" : ""} ${dragOver ? "drag-over" : ""}`}
+      className={`ae-term-pane theme-${termTheme} ${props.active && props.splitMode ? "split-active" : ""}`}
       style={props.paneStyle ?? { display: props.visible ? "flex" : "none" }}
+      data-terminal-drop-id={props.visible && props.live !== false ? props.sessionId : undefined}
+      data-terminal-drop-title={props.title}
       onMouseDown={props.onActivate}
       onContextMenuCapture={e => {
         if (!hostRef.current?.contains(e.target as Node)) return;
@@ -462,9 +450,6 @@ export function TerminalPane(props: TerminalPaneProps) {
       onFocusCapture={e => {
         if (hostRef.current?.contains(e.target) || e.target === searchInputRef.current) props.onActivate();
       }}
-      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={handleDrop}
     >
       {menu && createPortal(
         <div ref={menuRef} className="ae-ctx-menu" style={{ left: menu.x, top: menu.y }}>
@@ -566,7 +551,7 @@ export function TerminalPane(props: TerminalPaneProps) {
         </div>, document.body)}
       {props.splitMode && (
         <div className="ae-term-split-bar">
-          <span className="mono ae-term-split-title" title={props.cwd}>{props.title}</span>
+          <span className="mono ae-term-split-title" title={props.displayCwd}>{props.title}</span>
           <span className="ae-term-split-acts">
             {props.active && <span className="ae-pill accent" style={{ fontSize: 9.5, padding: "0 5px", marginRight: 2 }}>{t("term.activeTarget")}</span>}
             {props.onSplitRight && (
@@ -657,6 +642,9 @@ export function TerminalPane(props: TerminalPaneProps) {
         <TerminalMessageDirectory
           reviewWorkspaceId={props.reviewWorkspaceId}
           reviewRoot={props.cwd}
+          onOpenFile={(rawPath, line, col) => props.onOpenFileAtLine({
+            sessionId: props.sessionId, rawPath, line, col, cwdHint: props.cwd,
+          })}
           onSwitchReviewWorkspace={props.onSwitchReviewWorkspace}
           onReviewClose={() => {
             if (props.active && timeline.review?.mode !== "record") termRef.current?.focus();

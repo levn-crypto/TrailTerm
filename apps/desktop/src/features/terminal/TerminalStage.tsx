@@ -122,9 +122,18 @@ export function TerminalStage(props: TerminalStageProps) {
   }, [props.workspace, props.linkedOverview]);
   const [allSessions, setSessions] = useState<PtySessionDto[]>([]);
   const sessions = allSessions;
+  // Shell output is display-only. Never rebind workspace operations to a prompt.
+  const [displayDirs, setDisplayDirs] = useState(new Map<string, string>());
+  useEffect(() => {
+    const ids = new Set(sessions.map(s => s.sessionId));
+    setDisplayDirs(prev => [...prev.keys()].every(id => ids.has(id))
+      ? prev : new Map([...prev].filter(([id]) => ids.has(id))));
+  }, [sessions]);
   const tabLabels = useMemo(
-    () => buildTerminalTabLabels(sessions, clusterDirMap),
-    [sessions, clusterDirMap],
+    () => buildTerminalTabLabels(sessions.map(s => ({
+      ...s, cwd: displayDirs.get(s.sessionId) ?? s.cwd,
+    })), clusterDirMap),
+    [sessions, clusterDirMap, displayDirs],
   );
   const [dirMenuPosition, setDirMenuPosition] = useState<{
     left: number;
@@ -757,37 +766,6 @@ export function TerminalStage(props: TerminalStageProps) {
     props.onNotify(result.key === "term.copiedRecent" ? t(result.key, { count: result.count }) : t(result.key));
   }
 
-  useEffect(() => {
-    if (!isDesktop) return;
-    let active = true;
-    let unlisten: (() => void) | null = null;
-    void import("@tauri-apps/api/webview")
-      .then(({ getCurrentWebview }) =>
-        getCurrentWebview().onDragDropEvent((event) => {
-          if (!active || event.payload.type !== "drop") return;
-          const paths = event.payload.paths;
-          const targetId = activeIdRef.current;
-          if (!targetId || !paths || paths.length === 0) return;
-          const quoted = paths
-            .map((p) => (/\s/.test(p) ? `'${p.replace(/'/g, "''")}'` : p))
-            .join(" ");
-          void ptyInjectText(targetId, `${quoted} `).then(() => {
-            notifyRef.current(tRef.current("term.droppedFiles", { count: paths.length }));
-            handlesRef.current.get(targetId)?.focus();
-          });
-        }),
-      )
-      .then((fn) => {
-        if (active) unlisten = fn;
-        else fn();
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      if (unlisten) unlisten();
-    };
-  }, [isDesktop]);
-
   async function commitRename(id: string) {
     const next = editingTitle.trim();
     setEditingId(null);
@@ -863,7 +841,7 @@ export function TerminalStage(props: TerminalStageProps) {
                 aria-selected={isPrimary}
                 tabIndex={isPrimary || (!activeId && s.sessionId === ids[0]) ? 0 : -1}
                 className={`ae-cli-tab ${isPrimary ? "active" : ""} ${isSplit ? "split-peer" : ""}`}
-                title={`${tabLabel} · ${s.cwd} (${t(`term.state.${s.state}`)})`}
+                title={`${tabLabel} · ${displayDirs.get(s.sessionId) ?? s.cwd} (${t(`term.state.${s.state}`)})`}
                 onClick={() => {
                   setSelection(selectTerminal(layout, s.sessionId));
                   handlesRef.current.get(s.sessionId)?.focus();
@@ -1119,8 +1097,12 @@ export function TerminalStage(props: TerminalStageProps) {
               key={s.sessionId}
               sessionId={s.sessionId}
               cwd={s.cwd}
+              displayCwd={displayDirs.get(s.sessionId) ?? s.cwd}
+              onDirectory={dir => setDisplayDirs(prev => prev.get(s.sessionId) === dir
+                ? prev : new Map(prev).set(s.sessionId, dir))}
               shell={s.shell}
               activeAgent={officialQuotaBySession[s.sessionId]?.agent ?? agentHintBySession[s.sessionId] ?? null}
+              live={isLive(s)}
               reviewWorkspaceId={activeRootKey && normDirKey(s.cwd) === activeRootKey ? workspaceId : undefined}
               onSwitchReviewWorkspace={props.onSwitchWorkspacePath && clusterDirMap.has(normDirKey(s.cwd))
                 ? () => props.onSwitchWorkspacePath?.(s.cwd) : undefined}

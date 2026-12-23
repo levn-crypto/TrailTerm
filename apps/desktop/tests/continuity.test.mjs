@@ -1,4 +1,4 @@
-import { dropUnavailable, visitSource, withPosition } from "../src/app/continuity.ts";
+import { sourceSelection, dropUnavailable, visitSource, withPosition } from "../src/app/continuity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendPoint, reviewKey, SessionMemory, renamedPath, renamedRecent, renamedNavigation, renamedExpansion } from "../src/app/continuity.ts";
@@ -112,4 +112,15 @@ test("reopening current point retains forward history, new target forks it", () 
   for (let i = 0; i < 60; i++) Object.assign(next, appendPoint(next.stack, next.index, { path: "a", line: i + 1 }));
   assert.equal(next.index, 49);
   assert.equal(next.stack[0].line, 11);
+});
+
+test("terminal columns and line highlights keep CRLF offsets and clamp to the line", () => {
+  const text = "one\r\n中文abc\r\nend";
+  assert.deepEqual(sourceSelection(text, 2), {start:5,end:10,line:2,col:1});
+  assert.deepEqual(sourceSelection(text, 2, 1, 3), {start:7,end:7,line:2,col:3});
+  assert.deepEqual(sourceSelection(text, 2, 1, 99), {start:10,end:10,line:2,col:6});
+  assert.deepEqual(sourceSelection("😀a", 1, 1, 2), {start:0,end:0,line:1,col:1});
+  assert.equal(sourceSelection(text, 1, 2).end, 10);
+  const pt = {path:"a.cs",line:2,col:3};
+  assert.equal(appendPoint([pt],0,{...pt,col:4}).stack.length,2);
 });

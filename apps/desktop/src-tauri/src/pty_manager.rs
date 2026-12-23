@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const RECENT_OUTPUT_CAP: usize = 16 * 1024;
-const MAX_CLIPBOARD_PNG_BYTES: usize = 20 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 20 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 10 * 1024 * 1024;
 const CLIPBOARD_TTL_SECS: u64 = 7 * 24 * 3600;
 const PASTE_TEXT_TTL_SECS: u64 = 24 * 3600;
@@ -284,6 +284,7 @@ struct PtySessionInner {
     activity: Mutex<PtyActivity>,
     recent_output: Mutex<VecDeque<u8>>,
     terminal_conversation: Mutex<Option<TerminalConversation>>,
+    pasted_images: Mutex<HashMap<PathBuf, [u8; 32]>>,
     closed: AtomicBool,
 }
 
@@ -529,6 +530,7 @@ impl PtyManager {
             recent_output: Mutex::new(VecDeque::with_capacity(RECENT_OUTPUT_CAP)),
             closed: AtomicBool::new(false),
             terminal_conversation: Mutex::new(None),
+            pasted_images: Mutex::default(),
         });
         let dto = inner.to_dto();
         {
@@ -946,44 +948,87 @@ pub fn pty_get_recent_output(
     state.pty.get_recent_output(&session_id)
 }
 
-/// DEV-16-18: Validate and normalize a file path clicked in terminal output to workspace-relative.
+/// Keep documents on the existing editor path. Raw preview data never enters
+/// the workspace file list, drafts, recent files, or the save command.
 #[tauri::command]
-pub fn resolve_terminal_file_link(
+pub async fn resolve_file_link(
     state: tauri::State<'_, HostState>,
     workspace_id: String,
-    session_id: String,
+    session_id: Option<String>,
     raw_path: String,
     cwd_hint: Option<String>,
-) -> Result<file_links::TerminalFileTarget, &'static str> {
-    let _lease = state.workspace_transition.lock().map_err(|_| "workspace_changed")?;
-    let (active_id, root, _) = state.active_workspace();
-    if active_id != workspace_id {
-        return Err("workspace_changed");
-    }
-    let session = state.pty.get(&session_id).map_err(|_| "session_missing")?;
-    let peers = if session.workspace_id == active_id {
-        Vec::new()
-    } else {
-        crate::linked_workspaces::linked_dirs_for(&state, &root)
-    };
-    file_links::resolve(
-        &root, &peers, &session.workspace_root, &session.cwd, cwd_hint.as_deref(), &raw_path,
-    )
+    window: tauri::WebviewWindow,
+) -> Result<tauri::ipc::InvokeResponseBody, &'static str> {
+    use tauri::ipc::{InvokeResponseBody::Raw, IpcResponse};
+    if window.label() != "main" { return Err("outside"); }
+    let host = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = host.workspace_transition.lock().map_err(|_| "workspace_changed")?;
+        let (active_id, root, _) = host.active_workspace();
+        if active_id != workspace_id {
+            return Err("workspace_changed");
+        }
+        // Explorer drops belong to the active workspace, independently of the
+        // focused pane. A terminal link always keeps its original PTY scope.
+        let (source_root, launch_dir, peers) = if let Some(id) = session_id {
+            let session = host.pty.get(&id).map_err(|_| "session_missing")?;
+            let peers = if session.workspace_id == active_id {
+                Vec::new()
+            } else {
+                crate::linked_workspaces::linked_dirs_for(&host, &root)
+            };
+            let saved = session.pasted_images.lock().map_err(|_| "image_unavailable")?
+                .get_key_value(Path::new(&raw_path)).map(|(p, digest)| (p.clone(), *digest));
+            if let Some((path, digest)) = saved {
+                file_links::source_scope(&root, &peers, &session.workspace_root)?;
+                let bytes = file_links::read_external(&path).map_err(|_| "image_unavailable")?;
+                if ae_domain::sha256::sha256_bytes(&bytes) != digest { return Err("image_unavailable"); }
+                return Ok(Raw(bytes));
+            }
+            (session.workspace_root.clone(), session.cwd.clone(), peers)
+        } else {
+            file_links::validate_drop_path(&raw_path)?;
+            if cwd_hint.is_some() { return Err("outside"); }
+            (root.canonicalize().map_err(|_| "workspace_changed")?, String::new(), Vec::new())
+        };
+        match file_links::resolve(
+            &root, &peers, &source_root, &launch_dir, cwd_hint.as_deref(), &raw_path,
+        ) {
+            Ok(target) => {
+                let path = Path::new(&target.relative_path);
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico") {
+                    return file_links::read_preview(&source_root.join(path)).map(Raw);
+                }
+                target.body().map_err(|_| "missing")
+            }
+            Err("outside") => {
+                let path = file_links::external_path(
+                    &source_root, &launch_dir, cwd_hint.as_deref(), &raw_path,
+                )?;
+                file_links::require_local_volume(&path)?;
+                file_links::read_external(&path).map(Raw)
+            }
+            Err(reason) => Err(reason),
+        }
+    }).await.map_err(|_| "missing")?
 }
 
 /// DEV-16-20: Persist pasted clipboard PNG screenshot into private temp dir with 7-day TTL cleanup.
 #[tauri::command]
 pub fn save_clipboard_image_temp(
     state: tauri::State<'_, HostState>,
+    session_id: String,
     png_base64: String,
 ) -> Result<String, String> {
-    let (ws_id, _, _) = state.active_workspace();
+    let session = state.pty.get(&session_id)?;
+    let ws_id = &session.workspace_id;
     let clean_b64 = png_base64
         .split_once("base64,")
         .map(|(_, rest)| rest)
         .unwrap_or(&png_base64);
     let bytes = decode_base64(clean_b64)?;
-    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_PNG_BYTES {
+    if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
         return Err("剪贴板图片为空或超过 20 MiB 上限".into());
     }
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
@@ -1001,7 +1046,11 @@ pub fn save_clipboard_image_temp(
         .unwrap_or_default()
         .as_millis();
     let target = dir.join(format!("clip-{ts}.png"));
-    fs::write(&target, &bytes).map_err(|e| format!("保存截图失败：{e}"))?;
+    fs::File::create_new(&target)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| format!("保存截图失败：{e}"))?;
+    let digest = ae_domain::sha256::sha256_bytes(&bytes);
+    session.pasted_images.lock().map_err(|_| "PTY lock poisoned")?.insert(target.clone(), digest);
     Ok(shell_quote_path(&target.display().to_string()))
 }
 

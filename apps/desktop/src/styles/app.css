@@ -752,7 +752,30 @@ button, input, textarea { font-family: inherit; color: inherit; }
 .ae-term-pane.split-active { box-shadow: inset 0 2px 0 var(--blue); }
 .ae-term-pane.theme-daylight { background: #f8f7f3; }
 .ae-term-pane.theme-dark { background: #191b20; }
-.ae-term-pane.drag-over { outline: 2px dashed var(--blue); outline-offset: -4px; }
+.ae-file-drop {
+  position: fixed; inset: 6px; z-index: 150; pointer-events: none; display: grid; place-items: center;
+  border: 2px dashed var(--blue); border-radius: 10px; background: var(--blue-soft);
+}
+.ae-file-drop span {
+  padding: 10px 18px; background: var(--surface); border-radius: 8px; color: var(--blue);
+  font-weight: 600; box-shadow: var(--shadow-md);
+}
+.ae-file-drop-term {
+  border-color: var(--green); background: rgba(22, 163, 74, 0.10);
+}
+.ae-file-drop-term span { color: var(--green); }
+.ae-file-drop-pill {
+  position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 155; pointer-events: none;
+  padding: 7px 16px; border-radius: 999px;
+  border: 1.5px dashed var(--blue); background: var(--surface);
+  color: var(--blue); font-size: 12px; font-weight: 600;
+  box-shadow: var(--shadow-md); transition: background .12s, color .12s, transform .12s;
+}
+.ae-file-drop-pill.active {
+  border-style: solid; background: var(--blue); color: #fff;
+  transform: translateX(-50%) scale(1.03);
+}
 .ae-term-split-bar {
   height: 24px; padding: 0 6px 0 10px; display: flex; align-items: center; justify-content: space-between;
   background: var(--paper); border-bottom: 1px solid var(--line); font-size: 10.5px; color: var(--ink-1);
@@ -920,6 +943,12 @@ button, input, textarea { font-family: inherit; color: inherit; }
 .ae-term-record-text ul, .ae-term-record-text ol { padding-inline-start: 22px; }
 .ae-term-record-text code { font-family: var(--font-mono); }
 .ae-term-record-text :not(pre) > code { padding: 1px 3px; border-radius: 3px; background: var(--paper-2); }
+.ae-term-record-text .ae-term-record-file {
+  display: inline; padding: 0; border: 0; background: none; font: inherit; white-space: inherit;
+  color: var(--accent); text-decoration: underline dotted; text-underline-offset: 2px;
+  cursor: pointer; user-select: text; overflow-wrap: anywhere; text-align: inherit;
+}
+.ae-term-record-text .ae-term-record-file:is(:hover, :focus-visible) { text-decoration-style: solid; }
 .ae-term-record-code { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); }
 .ae-term-record-language { padding: 3px 8px; border-bottom: 1px solid var(--line); color: var(--ink-2); font-size: 10.5px; }
 .ae-term-record-code pre { margin: 0; padding: 8px; overflow: auto; font: 12px/1.55 var(--font-mono); }
@@ -1237,3 +1266,9 @@ button, input, textarea { font-family: inherit; color: inherit; }
 .ae-turn-expand { align-self: flex-start; border: 0; background: transparent; color: var(--blue); font-size: 11px; padding: 0; cursor: pointer; }
 .ae-turn-expand:hover { text-decoration: underline; }
 .ae-sess-foot { padding: 7px 14px; border-top: 1px solid var(--line); background: var(--paper); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--ink-2); flex-shrink: 0; }
+
+.ae-file-image {
+  flex: 1; min-width: 0; min-height: 0; display: flex; padding: 12px; background: var(--paper-2);
+}
+.ae-file-image img { flex: none; margin: auto; }
+.ae-file-image img:not(.actual) { max-width: 100%; max-height: 100%; object-fit: contain; }

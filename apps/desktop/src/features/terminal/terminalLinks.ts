@@ -93,44 +93,77 @@ export interface ParsedFileLink {
 }
 
 const PY_TRACE_RE = /File "([^"]+)", line (\d+)/g;
-// Match a whole quoted path, an absolute or directory-prefixed path (spaces
-// allowed), or a bare filename. Never turn a URL suffix into a local link.
-const GENERIC_LOC_RE = /(?:["']([^"'\r\n]+)["']|(?<![\p{L}\p{N}_.:/\\])((?:[A-Za-z]:[\\/]|\/(?!\/)|[\p{L}\p{M}\p{N}_.@+-]+[\\/])[^:"'<>|\r\n]*?\.[a-z0-9]{1,16}|[\p{L}\p{M}\p{N}_.@+-]+\.[a-z0-9]{1,16})):(\d+)(?::(\d+))?/giu;
+// Match a single path first so "src/a.cs src/b.cs:42" stays two links.
+// Spaces are unambiguous inside quotes, after a drive prefix, or before a line suffix.
+const DIR = String.raw`(?:[A-Za-z]:[\\/]|\/(?!\/)|[\p{L}\p{M}\p{N}_.@+-]+[\\/])`;
+const EXT = String.raw`\.[a-z0-9]{1,16}`;
+const END = String.raw`(?![\p{L}\p{M}\p{N}_/\\-]|\.[\p{L}\p{N}])`;
+const LOCATION = String.raw`(?::(?:line[ \t]+)?\d+(?::\d+)?|#L\d+(?:C\d+)?|\(\d+(?:,\s*\d+)?\))`;
+const LOCATION_END = new RegExp(LOCATION + "$", "i");
+const GENERIC_LOC_RE = new RegExp([
+  String.raw`(?:(?<quote>["'\x60])(?<quoted>[^"'\x60\r\n]+?)\k<quote>`,
+  String.raw`|(?<![\p{L}\p{M}\p{N}_.:@/\\])(?<path>`,
+  String.raw`${DIR}[\p{L}\p{M}\p{N}_.@+\\/~-]+${EXT}${END}`,
+  String.raw`|[A-Za-z]:[\\/][^:"'\x60<>|，、；。\r\n]*?${EXT}${END}`,
+  String.raw`|${DIR}[^:"'\x60<>|，、；。\r\n]*?${EXT}(?=${LOCATION})`,
+  String.raw`|[\p{L}\p{M}\p{N}_.+-]+${EXT}${END}))`,
+  String.raw`(?<location>${LOCATION})?`,
+].join(""), "giu");
+
+// Avoid treating domains, version strings and namespaces as bare filenames.
+const BARE_FILE = /\.(?:cs|csproj|sln|xaml|fs|vb|go|rs|pyi?|tsx?|jsx?|[cm]js|vue|svelte|java|kt|kts|c|cc|cpp|h|hpp|php|rb|swift|dart|sql|sh|ps1|bat|cmd|html?|css|scss|xml|jsonc?|ya?ml|toml|ini|mdx?|txt|log|csv|lock|gradle|proto)$/i;
+const URL_RE = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\/\/)[^\s<>"'`，、。；）)\]]+/gi;
+
+function pathLocation(value: string, suffix?: string) {
+  const inside = LOCATION_END.exec(value)?.[0];
+  const rawPath = inside ? value.slice(0, -inside.length) : value;
+  if (!rawPath || rawPath.includes("://") || /^[\\/]{2}/.test(rawPath) || /[\x00-\x1f]/.test(rawPath)) return;
+  const position = (suffix || inside)?.match(/\d+/g);
+  if (!position && (!/\.[a-z0-9]{1,16}$/i.test(rawPath) ||
+    (!/[\\/]/.test(rawPath) && !BARE_FILE.test(rawPath)))) return;
+  const line = Math.max(1, Number(position?.[0] ?? 1));
+  const col = position?.[1] ? Math.max(1, Number(position[1])) : undefined;
+  if (!Number.isSafeInteger(line) || (col && !Number.isSafeInteger(col))) return;
+  return { rawPath, line, col };
+}
 
 export function findFileLinksInLine(lineText: string): ParsedFileLink[] {
   const results: ParsedFileLink[] = [];
-  const used: [number, number][] = [];
+  const reserved: [number, number][] = [];
+  const overlaps = (start: number, end: number) => reserved.some(([a, b]) => start < b && end > a);
 
+  // A Markdown label such as [App.cs] is not the destination. Only link the visible target.
+  for (const m of lineText.matchAll(/\[[^\]\r\n]*\](?=\()/g)) {
+    reserved.push([m.index, m.index + m[0].length]);
+  }
+  for (const m of lineText.matchAll(URL_RE)) {
+    const startIndex = m.index, endIndex = startIndex + m[0].length;
+    if (overlaps(startIndex, endIndex)) continue;
+    reserved.push([startIndex, endIndex]);
+    if (!/^file:\/\/\/(?!\/)/i.test(m[0])) continue;
+    try {
+      const uri = new URL(m[0]);
+      if (uri.host || uri.search) continue;
+      const path = decodeURIComponent(uri.pathname).replace(/^\/(?=[a-z]:\/)/i, "");
+      const target = pathLocation(path, /^#L\d+(?:C\d+)?$/i.test(uri.hash) ? uri.hash : undefined);
+      if (target) results.push({ startIndex, endIndex, ...target });
+    } catch { /* Never reinterpret fragments of a malformed URI as local paths. */ }
+  }
   for (const m of lineText.matchAll(PY_TRACE_RE)) {
-    const idx = m.index ?? -1;
-    if (idx < 0) continue;
-    const end = idx + m[0].length;
-    results.push({
-      startIndex: idx,
-      endIndex: end,
-      rawPath: m[1],
-      line: Math.max(1, Number.parseInt(m[2], 10) || 1),
-    });
-    used.push([idx, end]);
+    const startIndex = m.index, endIndex = startIndex + m[0].length;
+    if (overlaps(startIndex, endIndex)) continue;
+    reserved.push([startIndex, endIndex]);
+    const target = pathLocation(m[1], ":" + m[2]);
+    if (target) results.push({ startIndex, endIndex, ...target });
   }
-
   for (const m of lineText.matchAll(GENERIC_LOC_RE)) {
-    const idx = m.index ?? -1;
-    if (idx < 0) continue;
-    const end = idx + m[0].length;
-    if (used.some(([a, b]) => idx < b && end > a)) continue;
-    const rawPath = m[1] ?? m[2];
-    if (rawPath.includes("://") || rawPath.startsWith("//")) continue;
-    results.push({
-      startIndex: idx,
-      endIndex: end,
-      rawPath,
-      line: Math.max(1, Number.parseInt(m[3], 10) || 1),
-      col: m[4] ? Math.max(1, Number.parseInt(m[4], 10) || 1) : undefined,
-    });
+    const startIndex = m.index, endIndex = startIndex + m[0].length;
+    if (overlaps(startIndex, endIndex)) continue;
+    const { quoted, path, location } = m.groups!;
+    const target = pathLocation(quoted ?? path, location);
+    if (target) results.push({ startIndex, endIndex, ...target });
   }
-
-  return results;
+  return results.sort((a, b) => a.startIndex - b.startIndex);
 }
 
 // JavaScript string offsets count UTF-16 units. xterm coordinates count cells,
@@ -179,11 +212,20 @@ export function shellDirectory(code: number, data: string): string | undefined {
 
 // Keep directory reports attached to their historical rows, never to the
 // current prompt alone. The native resolver confines every hint to the PTY root.
-export function trackDirectories(term: Terminal) {
+const psDirectory = /^PS ((?:[A-Za-z]:[\\/]|\/)[^>]{0,4096})>/;
+
+export function trackDirectories(term: Terminal, onDirectory?: (dir: string) => void) {
+  let last = "";
+  function report(dir?: string) {
+    if (!dir || dir === last || dir.length > 4096 || /[\x00-\x1f\x7f]/.test(dir)) return;
+    last = dir;
+    onDirectory?.(dir);
+  }
   const marks: { marker: IMarker; dir: string }[] = [];
   const handlers = [7, 9, 633].map(code => term.parser.registerOscHandler(code, data => {
     const dir = shellDirectory(code, data);
     if (dir && dir.length <= 4096 && term.buffer.active.type === "normal") {
+      report(dir);
       const marker = term.registerMarker();
       if (marker) marks.push({ marker, dir });
       while (marks.length > 256 || marks[0]?.marker.isDisposed) marks.shift()?.marker.dispose();
@@ -191,13 +233,25 @@ export function trackDirectories(term: Terminal) {
     return false;
   }));
   return {
+    checkPrompt() {
+      const buffer = term.buffer.active;
+      if (buffer.type !== "normal") return;
+      let row = buffer.baseY + buffer.cursorY;
+      let line = buffer.getLine(row);
+      let text = line?.translateToString(true) ?? "";
+      while (line?.isWrapped && row > 0 && text.length < 4096) {
+        line = buffer.getLine(--row);
+        text = (line?.translateToString(false) ?? "") + text;
+      }
+      report(text.match(psDirectory)?.[1]);
+    },
     at(row: number) {
       const buffer = term.buffer.active;
       if (buffer.type !== "normal") return undefined;
       const mark = marks.slice().reverse().find(m => !m.marker.isDisposed && m.marker.line <= row);
       for (let y = row; y >= Math.max(0, row - 120, mark?.marker.line ?? 0); y--) {
         const prompt = buffer.getLine(y)?.translateToString(true);
-        const match = prompt?.match(/^PS ((?:[A-Za-z]:[\\/]|\/)[^>]+)>/);
+        const match = prompt?.match(psDirectory);
         if (match) return match[1];
       }
       return mark?.dir;
