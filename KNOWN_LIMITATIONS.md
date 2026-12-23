@@ -10,7 +10,9 @@
 | A plugin cannot send a long schema | A single insertion above 4,096 UTF-16 code units is rejected. Select a smaller excerpt, review it and check the destination terminal. If the target closed, choose the intended terminal again. |
 | An agent cannot query an open plugin | The semantic MCP proxy provides code context. Share selected plugin text manually. Review [data flow](SECURITY.md) before sending. |
 
-Desktop installation, upgrade and removal on clean Windows systems still need validation. macOS and Linux desktop support remains unverified.
+Desktop installation, upgrade and removal on clean Windows systems still need validation. Native macOS arm64 and Ubuntu x64 CI covers Rust builds and tests. Interactive desktop sessions and installers still need validation.
+
+On macOS and Linux, CLI discovery checks absolute PATH entries first, then common directories including `.local/bin` and `.npm-global/bin` under your home directory and `/opt/homebrew/bin`. External previews reject symlinks and unrecognized volumes. Use physical paths such as `/private/tmp` on macOS. API keys and database passwords require an unlocked Keychain or Linux Secret Service.
 
 ## 中文
 
@@ -22,4 +24,6 @@ Desktop installation, upgrade and removal on clean Windows systems still need va
 | 长表结构无法发送 | 单次超过 4,096 个 UTF-16 代码单元时会拒绝整段投递。选择较短片段并核对目标终端。目标关闭时，重新选择正确的终端。 |
 | Agent 无法直接查询插件 | 语义 MCP 提供代码上下文。插件内容需要手动选取并分享。发送前先核对[数据去向](SECURITY.md)。 |
 
-干净 Windows 环境中的安装、升级和卸载仍待验证。macOS 与 Linux 桌面端尚未验证。
+干净 Windows 环境中的安装、升级和卸载仍待验证。macOS arm64 与 Ubuntu x64 已接入 Rust 原生编译和测试。交互式桌面会话及安装包仍待验证。
+
+macOS 与 Linux 优先搜索 PATH 中的绝对目录，再检查 `~/.local/bin`、`~/.npm-global/bin`、`/opt/homebrew/bin` 等目录。外部预览拒绝符号链接和未识别的卷，macOS 可使用 `/private/tmp` 等真实路径。保存 API 密钥或数据库密码前，请解锁钥匙串或 Linux Secret Service。

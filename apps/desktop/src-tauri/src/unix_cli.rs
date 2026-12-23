@@ -96,7 +96,9 @@ mod tests {
         let shim = npm.join("shim");
         fs::write(&shim, "#!/usr/bin/env tt-test-interpreter\n").unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-        symlink("/bin/echo", local.join("tt-test-interpreter")).unwrap();
+        let interpreter = local.join("tt-test-interpreter");
+        fs::write(&interpreter, "#!/bin/sh\nprintf '%s' \"$1\"\n").unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
         for name in ["codex", "claude", "pi", "opencode", "agy"] {
             fs::write(first.join(name), "not executable").unwrap();
             symlink(&shim, npm.join(name)).unwrap();
@@ -106,7 +108,7 @@ mod tests {
                 .env("PATH", env::join_paths(&dirs).unwrap())
                 .output()
                 .unwrap();
-            assert!(output.status.success());
+            assert!(output.status.success(), "{name}: {output:?}");
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap().trim(),
                 exe.to_str().unwrap()
