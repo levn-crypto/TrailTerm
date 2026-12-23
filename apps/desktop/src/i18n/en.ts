@@ -736,6 +736,7 @@ export const enMessages: Record<MessageKey, string> = {
   "sess.forkBusy": "Working…",
   "sess.agentForkStarted": "Starting {agent} fork through turn {turn} in a new terminal",
   "sess.agentForkTip": "Fork through turn {turn} in this workspace. Files are shared.",
+  "sess.claudeCrossWsTip": "This Claude session belongs to another unlinked workspace and cannot fork natively here; click to build a handoff packet through turn {turn}.",
   "sess.contextBtn": "Handoff here",
   "sess.contextTip": "Preview excerpts through turn {turn} before starting a session",
   "sess.contextTitle": "Handoff to {agent} through turn {turn}",

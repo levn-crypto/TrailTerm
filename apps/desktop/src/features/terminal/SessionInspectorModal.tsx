@@ -13,11 +13,13 @@ import {
   type HandoffPacketDto,
 } from "../../bridge/sessions";
 import { useI18n } from "../../i18n";
+import { isClaudeCrossWorkspace } from "./sessionForkHint";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   workspaceId?: string;
+  allowedRoots?: string[];
   onForkStarted: (terminal: import("../../bridge/pty").PtySessionDto) => void;
   destination?: string;
   onInjectTerminal: (text: string) => Promise<boolean>;
@@ -61,7 +63,7 @@ function cwdBasename(cwd: string | null): string {
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
 
-export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotify, destination, workspaceId, onForkStarted }: Props) {
+export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotify, destination, workspaceId, allowedRoots, onForkStarted }: Props) {
   const [settings, setSettings] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
@@ -232,6 +234,7 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
   }
 
   const contextOnly = selected?.provider === "agy";
+  const claudeCrossWorkspace = isClaudeCrossWorkspace(selected?.provider, preview?.summary.cwd ?? selected?.cwd, allowedRoots);
   async function handleForkAtTurn(turnIndex: number, approvedContext?: string) {
     if (!workspaceId || !selected || busy || sending || !preview || preview.summary.sessionId !== selected.sessionId) return;
     const turn = preview.turns.find(item => item.turnIndex === turnIndex);
@@ -578,11 +581,11 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
                             <button
                               className="ae-btn ae-turn-act"
                               style={{ padding: "2px 8px", fontSize: 10.5 }}
-                              title={t(contextOnly ? "sess.contextTip" : "sess.agentForkTip", { turn: turn.turnIndex })}
+                              title={t(contextOnly ? "sess.contextTip" : claudeCrossWorkspace ? "sess.claudeCrossWsTip" : "sess.agentForkTip", { turn: turn.turnIndex })}
                               disabled={busy || sending || !workspaceId || previewLoading}
-                              onClick={() => void handleForkAtTurn(turn.turnIndex)}
+                              onClick={() => void (claudeCrossWorkspace ? handleGenerateHandoff(selected, turn.turnIndex) : handleForkAtTurn(turn.turnIndex))}
                             >
-                              {t(busy ? "sess.forkBusy" : contextOnly ? "sess.contextBtn" : "sess.forkBtn")}
+                              {t(busy ? "sess.forkBusy" : contextOnly ? "sess.contextBtn" : claudeCrossWorkspace ? "sess.handoffTurnBtn" : "sess.forkBtn")}
                             </button>
                           </div>
                           <div className="ae-turn-prompt">{shownPrompt}</div>

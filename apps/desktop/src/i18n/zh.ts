@@ -734,6 +734,7 @@ export const zhMessages = {
   "sess.forkBusy": "处理中…",
   "sess.agentForkStarted": "正在新终端从第 {turn} 轮分叉 {agent}",
   "sess.agentForkTip": "在当前工作区新建独立会话，保留至第 {turn} 轮。代码文件仍共享。",
+  "sess.claudeCrossWsTip": "该 Claude 会话属于其他未关联工作区，无法直接原生分叉；点击将生成截至第 {turn} 轮的交接包。",
   "sess.contextBtn": "从此轮交接",
   "sess.contextTip": "预览截至第 {turn} 轮的对话摘录，再启动新会话",
   "sess.contextTitle": "交接至 {agent} · 截至第 {turn} 轮",

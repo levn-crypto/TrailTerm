@@ -1266,6 +1266,10 @@ export function TerminalStage(props: TerminalStageProps) {
         <Suspense fallback={null}>
           <SessionInspectorModal
             workspaceId={workspaceId}
+            allowedRoots={[
+              ...(props.workspace ? [props.workspace.rootPath] : []),
+              ...props.linkedOverview.items.filter((item) => item.available).map((item) => item.path),
+            ]}
             onForkStarted={created => {
               setSessions(prev => prev.some(s => s.sessionId === created.sessionId) ? prev : [...prev, created]);
               if (workspaceIdRef.current === created.workspaceId) {
