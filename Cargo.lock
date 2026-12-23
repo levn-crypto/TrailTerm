@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ae-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ae-domain",
  "quick-xml",
@@ -25,11 +25,11 @@ dependencies = [
 
 [[package]]
 name = "ae-domain"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ae-proxy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ae-domain",
  "serde_json",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "ae-test-support"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ae-core",
  "ae-domain",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agent-editor-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ae-core",
  "ae-domain",
@@ -3652,7 +3652,7 @@ dependencies = [
 
 [[package]]
 name = "trailterm-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ae-domain",
  "rusqlite",

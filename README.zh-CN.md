@@ -9,9 +9,9 @@
 
 在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
-**Windows x64 · 源码预览版 · [MIT](LICENSE)**
+**Windows x64 · v0.2.0 预览版 · [MIT](LICENSE)**
 
-暂未提供公开安装包，默认在线插件源尚未启用。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
+可在本地执行 `npm --prefix apps/desktop run bundle:windows` 生成 Windows NSIS/MSI 安装包，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动构建草稿 Release（未签名预览构建；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
 
 ![TrailTerm 终端显示价格计算差异和两项通过的测试，右侧 Git 面板列出两个改动文件](.github/assets/terminal-review.png)
 
@@ -22,6 +22,9 @@
 | 任务 | 在 TrailTerm 中操作 |
 | --- | --- |
 | 核对 Agent 改了什么 | 在 PowerShell 中运行测试，在 Git 面板检查已暂存和未暂存的文件。 |
+| 查看与分叉 Agent 会话 | 查看 **Codex、Claude Code、Pi、OpenCode（v2）和 AGY** 的本地历史会话；支持从指定轮次原生分叉到新终端（分叉后校验，失败自动降级交接包；AGY 采用预览确认的上下文交接）。工作区代码文件仍共享。 |
+| 只读预览与分区拖放 | 单击终端输出或 AI 记录中的文件路径（`file:line:col`、报错堆栈、Markdown 链接）进行只读文本/图片预览（内置本地卷、符号链接与敏感路径校验）。拖文件到任意活跃终端窗格（含分屏）直接插入转义路径，拖到顶部预览胶囊或非终端区域则打开/预览。 |
+| 安全移入回收站 | 在文件树右键通过确认弹窗移入系统回收站，校验工作区锁、目标类型及符号链接/联接点。 |
 | 补充真实环境信息 | 打开[数据库](plugins/trailterm-db/README.md)、[SSH](plugins/trailterm-ssh/README.md) 或 [JumpServer](plugins/trailterm-jumpserver/README.md)，选取内容，核对目标终端后再发送。 |
 | 追踪代码符号 | 浏览本地语义星图，或配置兼容的 MCP 客户端通过 `ae-proxy` 查询。 |
 | 交接未完成的工作 | 手动记录起点，核对期间改动，生成摘要并复制到下一次会话。 |
@@ -42,7 +45,7 @@ cargo build --locked --release -p agent-editor-desktop --features tauri/custom-p
 .\target\release\TrailTerm.exe
 ```
 
-健康检查应返回组件 `ae-proxy` 和 `ok: true`。请将两个程序保留在同一目录。重新构建时若提示拒绝访问，先关闭占用该输出目录的实例。
+健康检查应返回组件 `ae-proxy` 和 `ok: true`。请将两个程序保留在同一目录。如需打包 NSIS/MSI 安装包、校验和、第三方声明与 CycloneDX SBOM，可执行 `npm --prefix apps/desktop run bundle:windows`。重新构建时若提示拒绝访问，先关闭占用该输出目录的实例。
 
 ## 五分钟体验一次代码审查
 
@@ -66,7 +69,7 @@ $demo
 
 ## 接入日常工具
 
-- **终端 Agent**　打开项目终端，用 `Get-Location` 确认目录，启动已安装的 `codex` 或 `claude`。登录与计费由对应 CLI 处理。找不到命令时，用 `Get-Command codex` 核对 PATH。参见 [CLI 能力与替代路径](CONTRIBUTING.md#cli-coverage)。
+- **终端 Agent**　打开项目终端，用 `Get-Location` 确认目录，启动已安装的 `codex`、`claude`、`pi`、`opencode` 或 `agy`。登录与计费由对应 CLI 处理。找不到命令时，用 `Get-Command codex` 核对 PATH。参见 [CLI 能力与替代路径](CONTRIBUTING.md#cli-coverage)。
 - **数据库**　安装 Python，完成上述依赖下载后，在仓库根目录运行 `.\plugins\trailterm-db\package.ps1`。在插件管理中选择「导入本地包 (.zip)」，打开 `plugins/trailterm-db/dist/trailterm-db-windows-x64.zip`。启用后右键单击终端打开插件。先连接测试库，只选测试表，发送表结构前核对目标终端和内容。另见 [DB](plugins/trailterm-db/README.md)、[SSH](plugins/trailterm-ssh/README.md)、[JumpServer](plugins/trailterm-jumpserver/README.md)。
 - **审查与交接**　在已有消息记录并完成绑定的终端打开「消息目录 → 期间改动 → 从现在开始记录」。修改文件后，选择「核对期间改动」，逐项查看并标记已审阅，再「生成交接摘要」并检查后复制。期间可能有其他进程写入，不能凭摘要断定改动作者。没有消息目录时可先使用 Git 面板。
 

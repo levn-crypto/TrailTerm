@@ -9,9 +9,9 @@
 
 Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
-**Windows x64 · Source preview · [MIT](LICENSE)**
+**Windows x64 · v0.2.0 preview · [MIT](LICENSE)**
 
-No installer or default plugin registry yet. The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
+Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bundle:windows`, or draft a release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (unsigned preview builds; default online plugin registry still disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
 
 ![TrailTerm showing a Python pricing diff, two passing tests and two changed files in the Git panel](.github/assets/terminal-review.png)
 
@@ -22,6 +22,9 @@ No installer or default plugin registry yet. The [local Git demo](#try-a-change-
 | Task | Workflow |
 | --- | --- |
 | Check an agent's edits | Run tests in PowerShell and inspect staged and unstaged files in Git. |
+| Inspect & fork agent sessions | Browse local history for **Codex, Claude Code, Pi, OpenCode (v2), and AGY**. Fork natively from a chosen turn into a new terminal session (verified with automatic handoff fallback; AGY uses preview-before-send context handoff). Code files remain shared. |
+| Preview files & drop paths | Click file paths (`file:line:col`, tracebacks, Markdown links) in terminal output or AI records for read-only text/image preview with local-volume, symlink, and sensitive-path guards. Drop files onto any live terminal pane (including splits) to insert escaped paths, or onto the top preview pill / non-terminal areas to open/preview. |
+| Move files safely to Recycle Bin | Delete workspace files or folders from the file tree via a confirmation dialog with workspace-lock, type, and symlink/junction checks. |
 | Share context from a service | Open [DB](plugins/trailterm-db/README.md), [SSH](plugins/trailterm-ssh/README.md) or [JumpServer](plugins/trailterm-jumpserver/README.md). Review the selected text and target terminal before sending. |
 | Trace a symbol | Explore the local code graph or query it from a compatible MCP client through `ae-proxy`. |
 | Hand off unfinished work | Mark a starting point, review subsequent changes, then copy a summary into another session. |
@@ -42,7 +45,7 @@ cargo build --locked --release -p agent-editor-desktop --features tauri/custom-p
 .\target\release\TrailTerm.exe
 ```
 
-Expect an `ae-proxy` health response with `ok` set to true. Keep both executables together. If a rebuild fails with access denied, close the instance using that output directory.
+Expect an `ae-proxy` health response with `ok` set to true. Keep both executables together. To package Windows NSIS/MSI installers with checksums, third-party notices, and a CycloneDX SBOM, run `npm --prefix apps/desktop run bundle:windows`. If a rebuild fails with access denied, close the instance using that output directory.
 
 ## Try a change in five minutes
 
@@ -64,7 +67,7 @@ You can stop here. This exercise uses local Git. Leave AI settings blank and ski
 
 ## Connect your tools
 
-- **Agent** — Open a terminal in the project, check the working directory and run an installed CLI such as `codex` or `claude`. Sign-in and billing belong to that CLI. See [CLI coverage and fallbacks](CONTRIBUTING.md#cli-coverage).
+- **Agent** — Open a terminal in the project, check the working directory and run an installed CLI such as `codex`, `claude`, `pi`, `opencode`, or `agy`. Sign-in and billing belong to that CLI. See [CLI coverage and fallbacks](CONTRIBUTING.md#cli-coverage).
 - **Database** — With Python installed, run `.\plugins\trailterm-db\package.ps1` from the root after fetching dependencies. Import `plugins/trailterm-db/dist/trailterm-db-windows-x64.zip` in the plugin manager, then right-click a terminal to open the enabled plugin. Use a disposable database and verify the target before sending schema text. [DB](plugins/trailterm-db/README.md) · [SSH](plugins/trailterm-ssh/README.md) · [JumpServer](plugins/trailterm-jumpserver/README.md)
 - **Review** — In a terminal with a bound message history, open the message directory and choose **Review changes → Mark start now**. Make a change, then **Compare now → Generate handoff summary**. Check the diff before sharing. Other processes can change the same files. Without history, use Git as above.
 

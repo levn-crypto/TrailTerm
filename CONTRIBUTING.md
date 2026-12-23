@@ -28,11 +28,13 @@ These are integration paths in the source. No CLI version is certified by this p
 
 Windows x64 check on 2026-12-22: `claude --version` returned 2.1.333 and `agy --version` returned 1.5.32. PowerShell did not find `codex` on PATH in this test environment. These checks cover executable discovery and version output only. Authenticated sessions, resume and MCP calls were not exercised.
 
-| CLI | Discovery | Launch | Local history | Resume when available | Handoff | Semantic MCP |
+| CLI | Discovery | Launch | Local history | Fork / Resume | Handoff | Semantic MCP |
 | --- | --- | --- | --- | --- | --- | --- |
-| Codex | Get-Command codex | codex | sessions JSONL | codex resume ID | Review and copy | TOML configuration |
-| Claude Code | Get-Command claude | claude | projects JSONL | claude --resume ID | Review and copy | Check client configuration |
-| agy | Get-Command agy | agy | local transcript | Start a new session | Copy a summary | JSON configuration |
+| Codex | Get-Command codex | codex | sessions JSONL | Native `thread/fork` (`lastTurnId`) / `codex resume ID` | Verified fallback packet | TOML configuration |
+| Claude Code | Get-Command claude | claude | projects JSONL (active branch) | Native `--fork-session --resume-session-at` (exact cwd required) / `claude --resume ID` | Cross-workspace UI hint + fallback | Check client configuration |
+| Pi | Get-Command pi | pi | `~/.pi/agent/sessions` JSONL tree | Pre-PTY verified `createBranchedSession` / `--session` | Verified fallback packet | Check client configuration |
+| OpenCode (v2) | Get-Command opencode | opencode | `opencode.db` (`session_v2` / v1 fallback) | Native `opencode api session.fork` / `opencode --session ID` | v1 DB preview / fallback packet | Check client configuration |
+| agy | Get-Command agy | agy | local transcript | New session (`--prompt-interactive`) | Preview-before-send context handoff | JSON configuration |
 
 If history is missing or a CLI changes formats, start a fresh terminal and paste a reviewed Git diff. Check the MCP panel and proxy health separately. A working shell does not establish MCP connectivity. Plugin tools are not exposed through the semantic proxy.
 

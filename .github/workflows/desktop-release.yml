@@ -1,0 +1,166 @@
+# TrailTerm Windows x64 Desktop Release workflow.
+# - Triggers on desktop version tags (`v*`) or manual dispatch.
+# - All remote Actions are pinned to exact 40-char commit SHAs matching ci.yml.
+# - Builds NSIS + MSI installers, checksums, notices, and CycloneDX SBOM via scripts/release-windows.ps1.
+# - Creates a DRAFT GitHub Release on `v*` tags only (never auto-publishes unsigned builds).
+name: Desktop Release (Windows x64)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version label (defaults to tauri.conf.json version)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build & Draft Release (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release version
+        id: version
+        shell: pwsh
+        run: |
+          $conf = Get-Content "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $tauriVersion = $conf.version
+          $isTag = "${{ github.ref }}".StartsWith("refs/tags/v")
+          if ($isTag) {
+            $tagVersion = "${{ github.ref_name }}".TrimStart("v")
+            if ($tagVersion -ne $tauriVersion -and -not $tagVersion.StartsWith("$tauriVersion-")) {
+              throw "Tag version '$tagVersion' does not match tauri.conf.json version '$tauriVersion'."
+            }
+            $releaseVersion = $tagVersion
+            $isPrerelease = $tagVersion.Contains("-")
+          } else {
+            $inputVersion = "${{ inputs.version }}".Trim()
+            $releaseVersion = if ($inputVersion) { $inputVersion } else { $tauriVersion }
+            $isPrerelease = $releaseVersion.Contains("-")
+          }
+          "version=$releaseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release version: $releaseVersion (prerelease=$isPrerelease)"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.14.0"
+          cache: "npm"
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install locked Rust MSVC toolchain (1.95.0)
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --component clippy --profile minimal
+          rustup default 1.95.0-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and release build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/release/deps/
+            target/release/build/
+          key: ${{ runner.os }}-cargo-release-1.95.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-1.95.0-
+
+      - name: Fetch locked dependencies offline-ready
+        shell: pwsh
+        run: |
+          cargo fetch --locked
+          npm --prefix apps/desktop ci --ignore-scripts
+
+      - name: Ensure pytest is available for s1-03 smoke
+        shell: pwsh
+        run: |
+          python --version
+          python -m pytest --version 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            python -m pip install --quiet pytest
+          }
+
+      - name: Build, verify, bundle, and smoke-test Windows x64 release
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version "${{ steps.version.outputs.version }}"
+
+      - name: Verify expected release artifacts
+        shell: pwsh
+        run: |
+          $reportDir = "reports/releases/v${{ steps.version.outputs.version }}"
+          $required = @(
+            "$reportDir/checksums.txt",
+            "$reportDir/release-manifest.json",
+            "$reportDir/sbom.cdx.json",
+            "$reportDir/THIRD-PARTY-NOTICES.txt",
+            "$reportDir/LICENSE.txt",
+            "$reportDir/MPL-SOURCES.zip"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path -LiteralPath $f)) { throw "Missing required artifact: $f" }
+          }
+          $nsis = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis) { throw "Missing NSIS installer under target/release/bundle/nsis" }
+          if (-not $msi) { throw "Missing MSI installer under target/release/bundle/msi" }
+          Write-Host "Verified NSIS: $($nsis.FullName)"
+          Write-Host "Verified MSI:  $($msi.FullName)"
+
+      - name: Create draft GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $tag = "${{ github.ref_name }}"
+          $reportDir = "reports/releases/v$ver"
+          $nsis = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $msi = Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $notes = "TrailTerm $tag (Windows x64) - Unsigned preview release.`n`nVerify downloads against checksums.txt. Inspect sbom.cdx.json, release-manifest.json, and THIRD-PARTY-NOTICES.txt for dependency and licensing details."
+          $ghArgs = @(
+            "release", "create", $tag,
+            "--draft", "--verify-tag",
+            "--title", "TrailTerm $tag",
+            "--notes", $notes
+          )
+          if ("${{ steps.version.outputs.is_prerelease }}" -eq "true") {
+            $ghArgs += "--prerelease"
+          }
+          $ghArgs += @(
+            $nsis.FullName,
+            $msi.FullName,
+            "$reportDir/checksums.txt",
+            "$reportDir/release-manifest.json",
+            "$reportDir/sbom.cdx.json",
+            "$reportDir/THIRD-PARTY-NOTICES.txt",
+            "$reportDir/LICENSE.txt",
+            "$reportDir/MPL-SOURCES.zip"
+          )
+          gh @ghArgs

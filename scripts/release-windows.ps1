@@ -1,7 +1,7 @@
 # Reproducible offline Windows x64 Release + NSIS/MSI bundler (DEV-25).
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0-internal",
+    [string]$Version = "0.2.0",
     [switch]$SkipChecks,
     [switch]$SkipSmoke
 )
@@ -139,6 +139,8 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination $LicenseFile
 $SourceFile = Join-Path $ReportDir "MPL-SOURCES.zip"
 Copy-Item -LiteralPath (Join-Path $RepoRoot "reports\desktop-licenses\MPL-SOURCES.zip") -Destination $SourceFile -Force
 $Artifacts = @($DesktopExe, $ProxyExe, $LicenseFile, $NoticeFile, $SourceFile)
+$SbomFile = Join-Path $ReportDir "sbom.cdx.json"
+if (Test-Path $SbomFile) { $Artifacts += $SbomFile }
 if ($NsisExe) { $Artifacts += $NsisExe.FullName }
 if ($MsiPkg) { $Artifacts += $MsiPkg.FullName }
 

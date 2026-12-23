@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 
-const [repoRootArg, outDirArg, versionArg = "0.1.0-internal"] = process.argv.slice(2);
+const [repoRootArg, outDirArg, versionArg = "0.2.0"] = process.argv.slice(2);
 if (!repoRootArg || !outDirArg) {
   console.error("Usage: node scripts/generate-sbom.mjs <repoRoot> <outDir> [version]");
   process.exit(2);

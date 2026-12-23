@@ -101,7 +101,7 @@ impl Native {
             }
         });
         let mut client = Self { process, input, messages };
-        client.call(1, "initialize", json!({"clientInfo":{"name":"agent-editor-desktop","version":"0.1.0"},"capabilities":{"experimentalApi":experimental}}))?;
+        client.call(1, "initialize", json!({"clientInfo":{"name":"agent-editor-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":experimental}}))?;
         client.write(&json!({"method":"initialized"}))?;
         Ok(client)
     }
