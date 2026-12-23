@@ -1,6 +1,8 @@
 //! Read-only Session Inspector, Cross-CLI Handoff Packet, and KV-Cache-Safe Prefix Fork (`DEV-29.2` / `29.3`).
 //! Strictly read-only on third-party CLI logs; unknown schemas degrade cleanly to `UNSUPPORTED_FORMAT`.
 
+mod extra_sessions;
+pub use extra_sessions::{opencode_session_key, preview_opencode_in_db};
 pub mod handoff;
 mod handoff_changes;
 pub mod terminal_turns;
@@ -23,6 +25,8 @@ pub struct SessionTurn {
     pub timestamp: Option<String>,
     pub prompt: String,
     pub assistant_reply: Option<String>,
+    pub message_id: Option<String>,
+    pub codex_turn_id: Option<String>,
     pub raw_line_end: usize, // 1-based inclusive JSONL line number ending this turn prefix
 }
 
@@ -71,6 +75,8 @@ impl SessionPreview {
             "summary": self.summary.to_json(),
             "turns": self.turns.iter().map(|t| json!({
                 "turnIndex": t.turn_index,
+                "messageId": t.message_id,
+                "codexTurnId": t.codex_turn_id,
                 "timestamp": t.timestamp,
                 "prompt": t.prompt,
                 "assistantReply": t.assistant_reply,
@@ -300,6 +306,8 @@ fn record_turn(
         timestamp,
         prompt: preview_prompt(&cleaned, terminal),
         assistant_reply: None,
+        message_id: None,
+        codex_turn_id: None,
         raw_line_end: line_no,
     });
 }
@@ -340,6 +348,8 @@ fn read_codex_jsonl(path: &Path, terminal: bool) -> SessionPreview {
     let mut touched: Vec<String> = Vec::new();
     let mut parsed_any = false;
     let mut last_terminal_user_was_event = false;
+    let mut current_turn = None;
+    let mut have_meta = false;
 
     for (idx, line) in raw.lines().enumerate() {
         let line_no = idx + 1;
@@ -349,7 +359,13 @@ fn read_codex_jsonl(path: &Path, terminal: bool) -> SessionPreview {
         let payload = v.get("payload").unwrap_or(&Value::Null);
         let ts = v.get("timestamp").and_then(Value::as_str).map(ToOwned::to_owned);
 
-        if kind == "session_meta" {
+        // A native fork starts with its own metadata followed by the parent's.
+        if (kind == "event_msg" && payload["type"] == "task_started")
+            || (kind == "turn_context" && payload["turn_id"].is_string())
+        {
+            current_turn = payload["turn_id"].as_str().map(str::to_owned);
+        } else if kind == "session_meta" && !have_meta {
+            have_meta = true;
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 session_id = id.to_string();
             }
@@ -378,7 +394,11 @@ fn read_codex_jsonl(path: &Path, terminal: bool) -> SessionPreview {
                     first_title = Some(clip_preview(&c, 72));
                 }
             }
+            let previous = total_turns;
             record_turn(&mut turns, &mut total_turns, ts, &text, line_no, terminal);
+            if total_turns > previous {
+                turns.last_mut().unwrap().codex_turn_id = current_turn.clone();
+            }
             last_terminal_user_was_event = false;
         } else if kind == "response_item"
             && payload.get("type").and_then(Value::as_str) == Some("message")
@@ -402,7 +422,11 @@ fn read_codex_jsonl(path: &Path, terminal: bool) -> SessionPreview {
                 if first_title.is_none() && !cleaned_text.is_empty() {
                     first_title = Some(clip_preview(&cleaned_text, 72));
                 }
+                let previous = total_turns;
                 record_turn(&mut turns, &mut total_turns, ts, &text, line_no, terminal);
+                if total_turns > previous {
+                    turns.last_mut().unwrap().codex_turn_id = current_turn.clone();
+                }
                 last_terminal_user_was_event = true;
             } else if terminal {
                 last_terminal_user_was_event = false;
@@ -523,12 +547,10 @@ fn read_claude_jsonl(path: &Path, terminal: bool) -> SessionPreview {
     let mut total_turns = 0usize;
     let mut first_title: Option<String> = None;
     let mut touched: Vec<String> = Vec::new();
-    let mut parsed_any = false;
+    let mut parsed_rows: Vec<(usize, Value)> = Vec::new();
 
     for (idx, line) in raw.lines().enumerate() {
-        let line_no = idx + 1;
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        parsed_any = true;
         if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
             session_id = sid.to_string();
         }
@@ -536,6 +558,65 @@ fn read_claude_jsonl(path: &Path, terminal: bool) -> SessionPreview {
             && let Some(c) = v.get("cwd").and_then(Value::as_str)
         {
             cwd = Some(c.to_string());
+        }
+        parsed_rows.push((idx + 1, v));
+    }
+    let parsed_any = !parsed_rows.is_empty();
+
+    // Filter out sidechain rows and follow the active parentUuid chain when present.
+    let mut by_uuid: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut has_chain = false;
+    let mut tip_idx: Option<usize> = None;
+    for (pos, (_, v)) in parsed_rows.iter().enumerate() {
+        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(u) = v.get("uuid").and_then(Value::as_str) {
+            by_uuid.insert(u, pos);
+            let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(kind, "user" | "assistant") {
+                tip_idx = Some(pos);
+            }
+        }
+        if v.get("parentUuid").and_then(Value::as_str).is_some()
+            || v.get("logicalParentUuid").and_then(Value::as_str).is_some()
+        {
+            has_chain = true;
+        }
+    }
+    let active_rows: Option<std::collections::HashSet<usize>> = if has_chain
+        && let Some(start) = tip_idx
+    {
+        let mut active = std::collections::HashSet::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut cursor = Some(start);
+        while let Some(pos) = cursor {
+            let v = &parsed_rows[pos].1;
+            let Some(u) = v.get("uuid").and_then(Value::as_str) else { break };
+            if !visited.insert(u) {
+                break;
+            }
+            active.insert(pos);
+            let parent = v
+                .get("parentUuid")
+                .and_then(Value::as_str)
+                .or_else(|| v.get("logicalParentUuid").and_then(Value::as_str));
+            cursor = parent.and_then(|p| by_uuid.get(p).copied());
+        }
+        (!active.is_empty()).then_some(active)
+    } else {
+        None
+    };
+
+    for (pos, (line_no, v)) in parsed_rows.iter().enumerate() {
+        let line_no = *line_no;
+        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(active) = &active_rows
+            && !active.contains(&pos)
+        {
+            continue;
         }
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         let is_meta = v.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
@@ -560,11 +641,15 @@ fn read_claude_jsonl(path: &Path, terminal: bool) -> SessionPreview {
         } else if kind == "assistant"
             && let Some(msg) = v.get("message")
         {
-            if let Some(text) = extract_claude_user_text(msg)
-                && !text.trim().is_empty()
-                && let Some(last) = turns.last_mut()
-            {
-                record_session_reply(last, &text, terminal);
+            if let Some(last) = turns.last_mut() {
+                if let Some(u) = v.get("uuid").and_then(Value::as_str) {
+                    last.message_id = Some(u.to_owned());
+                }
+                if let Some(text) = extract_claude_user_text(msg)
+                    && !text.trim().is_empty()
+                {
+                    record_session_reply(last, &text, terminal);
+                }
             }
             if !terminal {
                 let serialized = msg.to_string();
@@ -719,6 +804,7 @@ pub fn list_cli_sessions(
         }
     }
 
+    extra_sessions::append(&mut results, &home, pf.as_deref(), &ws_norm, include_all_workspaces);
     results.sort_by_key(|b| std::cmp::Reverse(b.last_active_secs));
     results.truncate(limit.clamp(1, 60));
     results
@@ -743,6 +829,7 @@ pub fn parse_agy_transcript(path: &Path, target_ws_norm: Option<&str>) -> Sessio
     let mut touched: Vec<String> = Vec::new();
     let mut parsed_any = false;
     let mut matched_cwd: Option<String> = None;
+    let mut current_reply = String::new();
 
     for (idx, line) in raw.lines().enumerate() {
         let line_no = idx + 1;
@@ -772,6 +859,7 @@ pub fn parse_agy_transcript(path: &Path, target_ws_norm: Option<&str>) -> Sessio
                 if first_title.is_none() {
                     first_title = Some(clip_preview(&cleaned, 72));
                 }
+                current_reply.clear();
                 total_turns += 1;
                 if turns.len() >= MAX_PREVIEW_TURNS {
                     turns.remove(0);
@@ -781,6 +869,8 @@ pub fn parse_agy_transcript(path: &Path, target_ws_norm: Option<&str>) -> Sessio
                     timestamp: ts,
                     prompt: preview_message(&cleaned, 1200),
                     assistant_reply: None,
+                    message_id: None,
+                    codex_turn_id: None,
                     raw_line_end: line_no,
                 });
             }
@@ -789,7 +879,15 @@ pub fn parse_agy_transcript(path: &Path, target_ws_norm: Option<&str>) -> Sessio
                 && !content.trim().is_empty()
                 && let Some(last) = turns.last_mut()
             {
-                last.assistant_reply = Some(preview_message(content, 2000));
+                const MAX_AGY_REPLY_CHARS: usize = 24_000;
+                if current_reply.chars().count() < MAX_AGY_REPLY_CHARS {
+                    if !current_reply.is_empty() {
+                        current_reply.push_str("\n\n");
+                    }
+                    let remain = MAX_AGY_REPLY_CHARS.saturating_sub(current_reply.chars().count());
+                    current_reply.extend(content.trim().chars().take(remain));
+                }
+                last.assistant_reply = Some(preview_message(&current_reply, 2000));
             }
             if let Some(tc) = v.get("tool_calls") {
                 extract_paths_from_str(&tc.to_string(), &mut touched);
@@ -837,6 +935,8 @@ pub fn preview_cli_session(provider: &str, file_path: &Path) -> SessionPreview {
         .unwrap_or("session")
         .to_string();
     match provider.to_ascii_lowercase().as_str() {
+        "pi" => extra_sessions::pi(file_path),
+        "opencode" => extra_sessions::opencode(file_path),
         "codex" => parse_codex_jsonl(file_path),
         "claude" => parse_claude_jsonl(file_path),
         "agy" => parse_agy_transcript(file_path, None),

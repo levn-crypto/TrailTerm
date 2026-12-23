@@ -17,6 +17,8 @@ import { useI18n } from "../../i18n";
 interface Props {
   open: boolean;
   onClose: () => void;
+  workspaceId?: string;
+  onForkStarted: (terminal: import("../../bridge/pty").PtySessionDto) => void;
   destination?: string;
   onInjectTerminal: (text: string) => Promise<boolean>;
   onNotify: (msg: string) => void;
@@ -59,7 +61,7 @@ function cwdBasename(cwd: string | null): string {
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
 
-export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotify, destination }: Props) {
+export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotify, destination, workspaceId, onForkStarted }: Props) {
   const [settings, setSettings] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
@@ -70,7 +72,7 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
   }, []);
 
   const { t, locale } = useI18n();
-  const [provider, setProvider] = useState<"all" | "codex" | "claude" | "agy">("all");
+  const [provider, setProvider] = useState<"all" | "codex" | "claude" | "agy" | "opencode" | "pi">("all");
   const [includeAll, setIncludeAll] = useState(false);
   const [sessionQuery, setSessionQuery] = useState("");
   const [turnQuery, setTurnQuery] = useState("");
@@ -85,6 +87,7 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [handoff, setHandoff] = useState<HandoffPacketDto | null>(null);
+  const [draftFork, setDraftFork] = useState<{ file: string; ws: string; turn: number; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refining, setRefining] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -93,6 +96,7 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
   const packetPreview = useRef<HTMLPreElement>(null);
 
   async function selectSession(item: CliSessionSummaryDto) {
+    setDraftFork(null);
     setSelected(item);
     setHandoff(null);
     setTurnQuery("");
@@ -227,13 +231,25 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
     onClose();
   }
 
-  async function handleForkAtTurn(turnIndex: number) {
-    if (!selected) return;
+  const contextOnly = selected?.provider === "agy";
+  async function handleForkAtTurn(turnIndex: number, approvedContext?: string) {
+    if (!workspaceId || !selected || busy || sending || !preview || preview.summary.sessionId !== selected.sessionId) return;
+    const turn = preview.turns.find(item => item.turnIndex === turnIndex);
+    if (!turn) return;
     setBusy(true);
+    setDraftFork(null);
+    setHandoff(null);
     try {
-      const res = await forkCliSession(selected.provider, selected.filePath, turnIndex);
-      if (res.mode === "forked" && res.resumeCommand) {
-        await deliver(res.resumeCommand, t("sess.forkDone", { turn: turnIndex }));
+      const res = await forkCliSession({
+        provider: selected.provider, filePath: selected.filePath, sessionId: selected.sessionId,
+        workspaceId, upToTurn: turnIndex, messageId: turn.codexTurnId ?? turn.messageId, approvedContext,
+      });
+      if (res.mode === "forked") {
+        onForkStarted(res.terminal);
+        onNotify(t(approvedContext ? "sess.contextStarted" : "sess.agentForkStarted", { turn: turnIndex, agent: selected.provider }));
+        onClose();
+      } else if (res.mode === "preview") {
+        setDraftFork({ file: selected.filePath, ws: workspaceId, turn: turnIndex, text: res.context });
       } else {
         onNotify(t("sess.forkFallback", { turn: turnIndex }));
         await handleGenerateHandoff(selected, turnIndex);
@@ -316,7 +332,7 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
                 </button>
               </div>
               <div className="ae-sess-filter-row" role="tablist">
-                {(["all", "codex", "claude", "agy"] as const).map((p) => (
+                {(["all", "codex", "claude", "agy", "opencode", "pi"] as const).map((p) => (
                   <button
                     key={p}
                     type="button"
@@ -351,8 +367,12 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
                       <div className="ae-sess-card-meta mono">
                         <span className={`ae-sess-dot ${s.provider}`} />
                         <span>{s.provider}</span>
-                        <span>·</span>
-                        <span>{t("sess.turnsCount", { count: s.turnCount })}</span>
+                        {s.turnCount > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>{t("sess.turnsCount", { count: s.turnCount })}</span>
+                          </>
+                        )}
                         <span style={{ marginLeft: "auto" }}>
                           {fmtSmartEpoch(s.lastActiveSecs, t("sess.today"), t("sess.yesterday"))}
                         </span>
@@ -371,6 +391,19 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
           </div>
 
           <div className="ae-sess-main">
+            {draftFork && draftFork.file === selected?.filePath && draftFork.ws === workspaceId && (
+              <section className="ae-fork-preview">
+                <strong>{t("sess.contextTitle", { agent: selected.provider, turn: draftFork.turn })}</strong>
+                <p>{t("sess.contextHint")}</p>
+                <pre className="ae-pre" tabIndex={0}>{draftFork.text}</pre>
+                <footer>
+                  <button className="ae-btn" onClick={() => setDraftFork(null)}>{t("common.cancel")}</button>
+                  <button className="ae-btn primary" disabled={busy} onClick={() => void handleForkAtTurn(draftFork.turn, draftFork.text)}>
+                    {t("sess.contextSend")}
+                  </button>
+                </footer>
+              </section>
+            )}
             {handoff && (
               <div style={{ margin: "10px 14px 0", border: "1px solid rgba(37,99,235,0.28)", borderRadius: 10, padding: 10, background: "var(--blue-soft)", display: "flex", flexDirection: "column", gap: 8, flexShrink: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -542,27 +575,15 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
                               <span style={{ fontWeight: 600, color: "var(--ink-1)" }}>#{turn.turnIndex}</span>
                               {tsText && <span>· {tsText}</span>}
                             </span>
-                            {preview.summary.provider === "agy" ? (
-                              <button
-                                className="ae-btn ae-turn-act"
-                                style={{ padding: "2px 8px", fontSize: 10.5 }}
-                                title={t("sess.handoffTurnTip", { turn: turn.turnIndex })}
-                                disabled={busy}
-                                onClick={() => void handleGenerateHandoff(selected, turn.turnIndex)}
-                              >
-                                {t("sess.handoffTurnBtn")}
-                              </button>
-                            ) : (
-                              <button
-                                className="ae-btn ae-turn-act"
-                                style={{ padding: "2px 8px", fontSize: 10.5 }}
-                                title={t("sess.forkTurnTip", { turn: turn.turnIndex })}
-                                disabled={busy || sending || !destination}
-                                onClick={() => void handleForkAtTurn(turn.turnIndex)}
-                              >
-                                {t("sess.forkBtn")}
-                              </button>
-                            )}
+                            <button
+                              className="ae-btn ae-turn-act"
+                              style={{ padding: "2px 8px", fontSize: 10.5 }}
+                              title={t(contextOnly ? "sess.contextTip" : "sess.agentForkTip", { turn: turn.turnIndex })}
+                              disabled={busy || sending || !workspaceId || previewLoading}
+                              onClick={() => void handleForkAtTurn(turn.turnIndex)}
+                            >
+                              {t(busy ? "sess.forkBusy" : contextOnly ? "sess.contextBtn" : "sess.forkBtn")}
+                            </button>
                           </div>
                           <div className="ae-turn-prompt">{shownPrompt}</div>
                           {shownReply && <div className="ae-turn-reply">{shownReply}</div>}

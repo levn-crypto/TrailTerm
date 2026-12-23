@@ -1,4 +1,4 @@
-//! Cross-CLI Handoff Packet (`DEV-29-04`) and KV-Cache-Safe Prefix Rewind/Fork (`DEV-29-06`).
+//! Cross-CLI Handoff Packet (`DEV-29-04`).
 
 use super::{SessionTurn, extract_paths_from_str, preview_cli_session, redact_secrets};
 use crate::git_diff::collect_workspace_git_diff;
@@ -6,13 +6,14 @@ use crate::git_ops::{get_git_status_summary, local_git_safe};
 use crate::graph::impact::get_impact_radius_json;
 use crate::search::has_sensitive_segment;
 use crate::storage::StorageDb;
-use ae_domain::sha256::sha256_prefixed;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_HANDOFF_CHARS: usize = 6000;
@@ -640,6 +641,7 @@ pub fn build_handoff_packet(
     }))
 }
 
+#[cfg(test)]
 fn nonce_hex() -> String {
     let n = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -648,98 +650,12 @@ fn nonce_hex() -> String {
     format!("{n:x}")
 }
 
-/// KV-Cache-Safe Prefix Fork (`DEV-29-06`):
-/// Truncates ONLY after Turn `up_to_turn` (never deletes middle turns!), preserving 100%
-/// byte-identical prefix lines `1..=raw_line_end` in a brand-new sibling JSONL file so the
-/// original session file is never mutated.
-pub fn fork_session_prefix_safe(
-    provider: &str,
-    session_path: &Path,
-    up_to_turn: usize,
-) -> Value {
-    if provider.eq_ignore_ascii_case("agy") {
-        return json!({
-            "mode": "handoff_fallback",
-            "reason": "AGY transcript is strictly read-only; falling back to clean Handoff Packet",
-        });
-    }
-    let prev = preview_cli_session(provider, session_path);
-    if prev.summary.status != "ok" || prev.turns.is_empty() {
-        return json!({
-            "mode": "handoff_fallback",
-            "reason": prev.unsupported_reason.unwrap_or_else(|| "Session format does not support direct prefix fork".to_string()),
-        });
-    }
-    let Some(target_turn) = prev.turns.iter().find(|t| t.turn_index == up_to_turn) else {
-        return json!({
-            "mode": "handoff_fallback",
-            "reason": format!("Turn {up_to_turn} out of range (available: {}..={})",
-                prev.turns.first().map_or(0, |t| t.turn_index),
-                prev.turns.last().map_or(0, |t| t.turn_index)),
-        });
-    };
-    let Ok(raw_bytes) = fs::read(session_path) else {
-        return json!({ "mode": "handoff_fallback", "reason": "Failed to read session file" });
-    };
-
-    // Slice exact prefix bytes covering lines 1..=target_turn.raw_line_end (byte-identical!).
-    let mut line_count = 0usize;
-    let mut cut_offset = raw_bytes.len();
-    for (i, &b) in raw_bytes.iter().enumerate() {
-        if b == b'\n' {
-            line_count += 1;
-            if line_count == target_turn.raw_line_end {
-                cut_offset = i + 1;
-                break;
-            }
-        }
-    }
-    let prefix_bytes = &raw_bytes[..cut_offset];
-    let prefix_hash = sha256_prefixed(prefix_bytes);
-
-    let Some(parent) = session_path.parent() else {
-        return json!({ "mode": "handoff_fallback", "reason": "Invalid session parent directory" });
-    };
-    let stem = session_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("fork");
-    let tag = nonce_hex();
-    let new_id = format!("{stem}-fork-t{up_to_turn}-{}", &tag[tag.len().saturating_sub(6)..]);
-    let new_path = parent.join(format!("{new_id}.jsonl"));
-
-    if let Err(e) = fs::write(&new_path, prefix_bytes) {
-        return json!({ "mode": "handoff_fallback", "reason": format!("Fork write failed: {e}") });
-    }
-    let verify_hash = fs::read(&new_path)
-        .map(|b| sha256_prefixed(&b))
-        .unwrap_or_default();
-    let verified = verify_hash == prefix_hash;
-
-    let resume_cmd = match provider.to_ascii_lowercase().as_str() {
-        "claude" => format!("claude --resume {new_id}"),
-        "codex" => format!("codex resume {new_id}"),
-        _ => String::new(),
-    };
-
-    json!({
-        "mode": "forked",
-        "provider": provider,
-        "newSessionId": new_id,
-        "newPath": new_path.display().to_string(),
-        "keptTurns": up_to_turn,
-        "prefixSha256": prefix_hash,
-        "prefixVerified": verified,
-        "resumeCommand": resume_cmd,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn unknown_jsonl_degrades_cleanly_and_prefix_fork_preserves_exact_bytes() {
+    fn unknown_jsonl_degrades_cleanly_and_native_fork_preserves_child_identity() {
         let nonce = nonce_hex();
         let dir = std::env::temp_dir().join(format!("ae-sess-{nonce}"));
         fs::create_dir_all(&dir).unwrap();
@@ -788,11 +704,19 @@ mod tests {
             Some("Found the issue in auth.py")
         );
 
-        let forked = fork_session_prefix_safe("codex", &valid, 1);
-        assert_eq!(forked["mode"], "forked");
-        assert_eq!(forked["prefixVerified"], true);
-        let expected_prefix = format!("{l1}\n{l2}\n{l3}\n");
-        assert_eq!(forked["prefixSha256"], sha256_prefixed(expected_prefix.as_bytes()));
+        let child = dir.join("child.jsonl");
+        fs::write(&child, format!(r#"{{"type":"session_meta","payload":{{"id":"child"}}}}
+{l1}
+{{"type":"event_msg","payload":{{"type":"task_started","turn_id":"one"}}}}
+{l2}
+{l3}
+{{"type":"event_msg","payload":{{"type":"task_started","turn_id":"two"}}}}
+{l4}
+"#)).unwrap();
+        let preview = preview_cli_session("codex", &child);
+        assert_eq!(preview.summary.session_id, "child");
+        assert_eq!(preview.turns[0].codex_turn_id.as_deref(), Some("one"));
+        assert_eq!(preview.turns[1].codex_turn_id.as_deref(), Some("two"));
         assert_eq!(fs::read_to_string(&valid).unwrap(), full); // original untouched!
 
         let _ = fs::remove_dir_all(&dir);
@@ -802,6 +726,8 @@ mod tests {
     fn handoff_skips_trivial_turns_compacts_tables_and_orders_recent_files() {
         let turns = vec![
             SessionTurn {
+                message_id: None,
+                codex_turn_id: None,
                 turn_index: 1,
                 timestamp: None,
                 prompt: "优化 SessionInspectorModal 样式".into(),
@@ -809,6 +735,8 @@ mod tests {
                 raw_line_end: 2,
             },
             SessionTurn {
+                message_id: None,
+                codex_turn_id: None,
                 turn_index: 2,
                 timestamp: None,
                 prompt: "重编".into(),
@@ -816,6 +744,8 @@ mod tests {
                 raw_line_end: 4,
             },
             SessionTurn {
+                message_id: None,
+                codex_turn_id: None,
                 turn_index: 3,
                 timestamp: None,
                 prompt: "已关闭。".into(),
@@ -942,5 +872,45 @@ mod tests {
         assert!(md.contains("对话已按历史轮次截断"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_follows_active_branch_ignores_sidechain_and_tracks_tool_only_uuid() {
+        let dir = std::env::temp_dir().join(format!("ae-claude-branch-{}", nonce_hex()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sess.jsonl");
+        let rows = [
+            json!({"type":"user","uuid":"u1","parentUuid":null,"sessionId":"s1","cwd":"D:/ws","message":{"role":"user","content":"First"}}),
+            json!({"type":"assistant","uuid":"a-old","parentUuid":"u1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"text","text":"abandoned"}]}}),
+            json!({"type":"user","uuid":"u-side","parentUuid":"u1","isSidechain":true,"sessionId":"s1","message":{"role":"user","content":"sidechain"}}),
+            json!({"type":"assistant","uuid":"a-main","parentUuid":"u1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"text","text":"active reply"}]}}),
+            json!({"type":"assistant","uuid":"a-tool","parentUuid":"a-main","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read"}]}}),
+        ];
+        fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let prev = preview_cli_session("claude", &path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(prev.turns.len(), 1);
+        assert_eq!(prev.turns[0].prompt, "First");
+        assert_eq!(prev.turns[0].assistant_reply.as_deref(), Some("active reply"));
+        assert_eq!(prev.turns[0].message_id.as_deref(), Some("a-tool"));
+    }
+
+    #[test]
+    fn agy_preserves_multiple_planner_replies_in_one_turn() {
+        let dir = std::env::temp_dir().join(format!("ae-agy-multi-{}", nonce_hex()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript.jsonl");
+        let rows = [
+            json!({"type":"USER_INPUT","content":"Investigate issue"}),
+            json!({"type":"PLANNER_RESPONSE","content":"Step 1: checked logs"}),
+            json!({"type":"PLANNER_RESPONSE","content":"Step 2: fixed root cause"}),
+        ];
+        fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let prev = preview_cli_session("agy", &path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(prev.turns.len(), 1);
+        let reply = prev.turns[0].assistant_reply.as_deref().unwrap();
+        assert!(reply.contains("Step 1: checked logs"), "{reply}");
+        assert!(reply.contains("Step 2: fixed root cause"), "{reply}");
     }
 }

@@ -16,6 +16,8 @@ export interface CliSessionSummaryDto {
 
 export interface CliSessionTurnDto {
   turnIndex: number;
+  codexTurnId?: string | null;
+  messageId?: string | null;
   timestamp: string | null;
   prompt: string;
   assistantReply: string | null;
@@ -38,17 +40,10 @@ export interface HandoffPacketDto {
   changedFileCount: number;
 }
 
-export interface ForkSessionResultDto {
-  mode: "forked" | "handoff_fallback";
-  provider?: string;
-  newSessionId?: string;
-  newPath?: string;
-  keptTurns?: number;
-  prefixSha256?: string;
-  prefixVerified?: boolean;
-  resumeCommand?: string;
-  reason?: string;
-}
+export type ForkSessionResultDto =
+  | { mode: "forked"; terminal: import("./pty").PtySessionDto }
+  | { mode: "preview"; context: string }
+  | { mode: "handoff_fallback" };
 
 export async function listCliSessions(opts?: {
   provider?: string;
@@ -86,16 +81,16 @@ export async function buildHandoffPacket(opts: {
   });
 }
 
-export async function forkCliSession(
-  provider: string,
-  filePath: string,
-  upToTurn: number,
-): Promise<ForkSessionResultDto> {
-  return invoke<ForkSessionResultDto>("fork_cli_session_cmd", {
-    provider,
-    filePath,
-    upToTurn,
-  });
+export async function forkCliSession(request: {
+  provider: string;
+  filePath: string;
+  sessionId: string;
+  workspaceId: string;
+  upToTurn: number;
+  messageId?: string | null;
+  approvedContext?: string;
+}): Promise<ForkSessionResultDto> {
+  return invoke<ForkSessionResultDto>("fork_cli_session_cmd", { request });
 }
 
 export async function refineHandoffPacket(

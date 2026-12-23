@@ -3,7 +3,7 @@
 use crate::commands::HostState;
 use crate::commit_ai::{analyze_workspace_handoff, run_configured_ai_prompt};
 use ae_core::sessions_reader::{
-    handoff::{build_handoff_packet, fork_session_prefix_safe},
+    handoff::build_handoff_packet,
     list_cli_sessions, preview_cli_session, redact_secrets,
     terminal_turns::{SubmissionProof, find_terminal_turns, resume_codex_turns},
     workspace_handoff::{WorkspaceTestBaseline, apply_workspace_analysis, build_workspace_handoff},
@@ -38,6 +38,7 @@ fn validate_session_file_path(raw: &str, allow_agy: bool) -> Result<PathBuf, Str
         home.join(".claude").join("projects"),
     ];
     if allow_agy {
+        allowed_roots.push(home.join(".pi/agent/sessions"));
         allowed_roots.push(home.join(".gemini").join("antigravity").join("brain"));
         allowed_roots.push(home.join(".gemini").join("antigravity-cli").join("brain"));
     }
@@ -50,6 +51,14 @@ fn validate_session_file_path(raw: &str, allow_agy: bool) -> Result<PathBuf, Str
         }
     }
     Err("Session file path outside allowed read-only CLI session roots".to_string())
+}
+
+fn session_source(provider: &str, raw: &str) -> Result<PathBuf, String> {
+    if provider == "opencode" {
+        return ae_core::sessions_reader::opencode_session_key(raw).map(|_| PathBuf::from(raw))
+            .ok_or_else(|| "Invalid OpenCode session".into());
+    }
+    validate_session_file_path(raw,true)
 }
 
 #[tauri::command]
@@ -76,7 +85,7 @@ pub async fn list_cli_sessions_cmd(
 #[tauri::command]
 pub async fn preview_cli_session_cmd(provider: String, file_path: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let safe_path = validate_session_file_path(&file_path, true)?;
+        let safe_path = session_source(&provider, &file_path)?;
         Ok(preview_cli_session(&provider, &safe_path).to_json())
     })
     .await
@@ -223,7 +232,7 @@ pub async fn build_handoff_packet_cmd(
             }
             return Ok(packet);
         };
-        let safe_path = validate_session_file_path(file_path, true)?;
+        let safe_path = session_source(provider.as_deref().unwrap_or_default(), file_path)?;
         let db = db_opt.as_ref().and_then(|p| StorageDb::open_read_only(p).ok());
         build_handoff_packet(
             db.as_ref(),
@@ -239,18 +248,152 @@ pub async fn build_handoff_packet_cmd(
     .map_err(|e| e.to_string())?
 }
 
+fn codex_vendor_candidates(base: &Path) -> [PathBuf; 2] {
+    [
+        base.join(r"node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"),
+        base.join(r"node_modules\@openai\codex\node_modules\@openai\codex-win32-arm64\vendor\aarch64-pc-windows-msvc\bin\codex.exe"),
+    ]
+}
+
+fn codex_executable() -> Option<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from)
+        && let Some(found) = codex_vendor_candidates(&appdata.join("npm"))
+            .into_iter()
+            .find(|p| p.is_file())
+    {
+        return Some(found);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var).filter(|p| p.is_absolute()) {
+        if let Some(found) = codex_vendor_candidates(&dir)
+            .into_iter()
+            .find(|p| p.is_file())
+        {
+            return Some(found);
+        }
+        let direct = dir.join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+fn relative_subpath(root: &Path, child: &Path) -> Option<Option<String>> {
+    if child == root {
+        return Some(None);
+    }
+    let rel = child.strip_prefix(root).ok()?;
+    let joined = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    if joined.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(joined))
+    }
+}
+
+pub(crate) fn resolve_launch_location(
+    active_root: &Path,
+    linked_roots: &[PathBuf],
+    session_cwd: Option<&str>,
+) -> Option<(Option<String>, Option<String>, PathBuf)> {
+    let raw = session_cwd.map(str::trim).filter(|s| !s.is_empty())?;
+    let canon_cwd = Path::new(raw).canonicalize().ok()?;
+    if !canon_cwd.is_dir() {
+        return None;
+    }
+    if let Ok(canon_active) = active_root.canonicalize()
+        && let Some(rel) = relative_subpath(&canon_active, &canon_cwd)
+    {
+        return Some((None, rel, canon_cwd));
+    }
+    for linked in linked_roots {
+        if let Ok(canon_linked) = linked.canonicalize()
+            && let Some(rel) = relative_subpath(&canon_linked, &canon_cwd)
+        {
+            return Some((Some(linked.display().to_string()), rel, canon_cwd));
+        }
+    }
+    None
+}
+
+fn fork_codex(path: &Path, index: usize, expected: Option<&str>, root: &Path)
+    -> Result<crate::pty_manager::AgentLaunch, String>
+{
+    let source = preview_cli_session("codex", path);
+    let target = source.turns.iter().find(|t| t.turn_index == index).ok_or("Turn unavailable")?;
+    let turn = target.codex_turn_id.as_deref().filter(|id| !id.is_empty() && Some(*id) == expected)
+        .ok_or("Missing or changed turn")?;
+    let parent = &source.summary.session_id;
+    if !path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(parent)) {
+        return Err("Invalid source identity".into());
+    }
+    let exe = codex_executable().ok_or("Codex unavailable")?;
+    let thread = crate::context::fork_thread(&exe, root, path, parent, turn)?;
+    let id = thread["id"].as_str().ok_or("Missing fork ID")?;
+    if id == parent || thread["forkedFromId"].as_str() != Some(parent)
+        || id.len() != 36 || !id.bytes().enumerate().all(|(i,b)| {
+            if matches!(i,8|13|18|23) { b == b'-' } else { b.is_ascii_hexdigit() }
+        }) {
+        return Err("Invalid fork identity".into());
+    }
+    // Older servers can silently ignore lastTurnId. Never resume an unverified fork.
+    let child_path = validate_session_file_path(thread["path"].as_str().ok_or("Missing fork path")?, false)?;
+    let child = preview_cli_session("codex", &child_path);
+    if child.summary.session_id != id || !child.turns.last().is_some_and(|t|
+        t.turn_index == index && t.codex_turn_id.as_deref() == Some(turn) && t.prompt == target.prompt)
+    {
+        if child_path != path {
+            let _ = std::fs::remove_file(&child_path);
+        }
+        return Err("Unverified fork boundary".into());
+    }
+    Ok(crate::pty_manager::AgentLaunch { exe, agent:"codex".into(), args:vec!["resume".into(),id.into()], title: format!("Codex · #{index}") })
+}
+
 #[tauri::command]
 pub async fn fork_cli_session_cmd(
-    provider: String,
-    file_path: String,
-    up_to_turn: usize,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HostState>,
+    request: crate::agent_fork::ForkRequest,
 ) -> Result<Value, String> {
+    let host = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let safe_path = validate_session_file_path(&file_path, false)?;
-        Ok(fork_session_prefix_safe(&provider, &safe_path, up_to_turn))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        let (ws, root, _) = host.active_workspace();
+        if request.workspace_id != ws { return Err("Workspace changed".into()); }
+        let source = session_source(&request.provider, &request.file_path)?;
+        let session_cwd = preview_cli_session(&request.provider, &source).summary.cwd;
+        let linked = crate::linked_workspaces::linked_dirs_for(&host, &root);
+        let (target_root_path, rel_cwd, launch_dir, exact_cwd) = match resolve_launch_location(
+            &root,
+            &linked,
+            session_cwd.as_deref(),
+        ) {
+            Some((t_root, rel, dir)) => (t_root, rel, dir, true),
+            None => (None, None, root.clone(), false),
+        };
+        let launch = if request.provider == "codex" {
+            crate::agent_fork::check_folder(&source, ".codex/sessions")?;
+            let Ok(launch) = fork_codex(&source, request.up_to_turn, request.message_id.as_deref(), &launch_dir) else {
+                return Ok(json!({"mode":"handoff_fallback"}));
+            };
+            launch
+        } else {
+            match request.prepare(&source, exact_cwd, &launch_dir)? {
+                Ok(launch) => launch,
+                Err(response) => return Ok(response),
+            }
+        };
+        let recovery = if launch.agent=="codex" {format!(" · codex resume {}",launch.args[1])}else{String::new()};
+        let terminal = crate::pty_manager::create_bound_terminal_in_dir(
+            &host, Some(app), rel_cwd, None, None, Some(ws), target_root_path, Some(launch)
+        ).map_err(|e| format!("{e}{recovery}"))?;
+        Ok(json!({"mode":"forked","terminal":terminal}))
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -283,4 +426,46 @@ pub async fn refine_handoff_packet_cmd(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn resolve_launch_location_matches_root_subdir_linked_and_rejects_external() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("ae-fork-loc-{nonce}"));
+        let active = base.join("active");
+        let active_sub = active.join("apps/web");
+        let linked = base.join("linked");
+        let linked_sub = linked.join("packages/core");
+        let external = base.join("external");
+        for d in [&active_sub, &linked_sub, &external] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let linked_roots = vec![linked.clone()];
+
+        let r_root = resolve_launch_location(&active, &linked_roots, Some(&active.display().to_string())).unwrap();
+        assert_eq!(r_root.0, None);
+        assert_eq!(r_root.1, None);
+
+        let r_sub = resolve_launch_location(&active, &linked_roots, Some(&active_sub.display().to_string())).unwrap();
+        assert_eq!(r_sub.0, None);
+        assert_eq!(r_sub.1.as_deref(), Some("apps/web"));
+
+        let r_linked = resolve_launch_location(&active, &linked_roots, Some(&linked_sub.display().to_string())).unwrap();
+        assert_eq!(r_linked.0.as_deref(), Some(linked.display().to_string().as_str()));
+        assert_eq!(r_linked.1.as_deref(), Some("packages/core"));
+
+        assert!(resolve_launch_location(&active, &linked_roots, Some(&external.display().to_string())).is_none());
+        assert!(resolve_launch_location(&active, &linked_roots, None).is_none());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -1265,6 +1265,13 @@ export function TerminalStage(props: TerminalStageProps) {
       {sessionModalOpen && (
         <Suspense fallback={null}>
           <SessionInspectorModal
+            workspaceId={workspaceId}
+            onForkStarted={created => {
+              setSessions(prev => prev.some(s => s.sessionId === created.sessionId) ? prev : [...prev, created]);
+              if (workspaceIdRef.current === created.workspaceId) {
+                setSelection(selectTerminal(viewRef.current.layout, created.sessionId));
+              }
+            }}
             open={sessionModalOpen}
             onClose={() => setSessionModalOpen(false)}
             destination={activeSession && isLive(activeSession) ? `${activeSession.title} · ${activeSession.cwd}` : undefined}

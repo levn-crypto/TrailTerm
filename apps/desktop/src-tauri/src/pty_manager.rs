@@ -440,6 +440,7 @@ impl PtyManager {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_session(
         &self,
         app: Option<AppHandle>,
@@ -448,11 +449,17 @@ impl PtyManager {
         cols: u16,
         rows: u16,
         binding: PtyMcpBinding,
+        fork: Option<AgentLaunch>,
     ) -> Result<PtySessionDto, String> {
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
-        let (shell_exe, shell_name, shell_args) = detect_default_shell();
         let session_id = format!("pty-{seq}");
-        let title = format!("{shell_name} #{seq}");
+        let (shell_exe, shell_name, shell_args, title) = if let Some(fork) = fork {
+            (fork.exe.display().to_string(), fork.agent, fork.args, fork.title)
+        } else {
+            let (exe, name, args) = detect_default_shell();
+            let title = format!("{name} #{seq}");
+            (exe, name, args, title)
+        };
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -830,7 +837,7 @@ pub fn pty_create(
     workspace_id: Option<String>,
     target_root_path: Option<String>,
 ) -> Result<PtySessionDto, String> {
-    create_bound_terminal_in_dir(&state, Some(app), rel_cwd, cols, rows, workspace_id, target_root_path)
+    create_bound_terminal_in_dir(&state, Some(app), rel_cwd, cols, rows, workspace_id, target_root_path, None)
 }
 
 pub(crate) fn create_bound_terminal(
@@ -841,10 +848,18 @@ pub(crate) fn create_bound_terminal(
     rows: Option<u16>,
     workspace_id: Option<String>,
 ) -> Result<PtySessionDto, String> {
-    create_bound_terminal_in_dir(state, app, rel_cwd, cols, rows, workspace_id, None)
+    create_bound_terminal_in_dir(state, app, rel_cwd, cols, rows, workspace_id, None, None)
 }
 
-fn create_bound_terminal_in_dir(
+pub(crate) struct AgentLaunch {
+    pub exe: PathBuf,
+    pub agent: String,
+    pub args: Vec<String>,
+    pub title: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_bound_terminal_in_dir(
     state: &HostState,
     app: Option<AppHandle>,
     rel_cwd: Option<String>,
@@ -852,6 +867,7 @@ fn create_bound_terminal_in_dir(
     rows: Option<u16>,
     workspace_id: Option<String>,
     target_root_path: Option<String>,
+    fork: Option<AgentLaunch>,
 ) -> Result<PtySessionDto, String> {
     let _lease = state.workspace_transition.lock().map_err(|_| "Workspace switch lock unavailable")?;
     let (active_ws_id, active_root, _) = state.active_workspace();
@@ -893,7 +909,7 @@ fn create_bound_terminal_in_dir(
     let binding = PtyMcpBinding::open(state, &ws_id)?;
     state
         .pty
-        .create_session(app, ws_id, &cwd, cols.unwrap_or(100), rows.unwrap_or(28), binding)
+        .create_session(app, ws_id, &cwd, cols.unwrap_or(100), rows.unwrap_or(28), binding, fork)
 }
 
 #[tauri::command]
@@ -1130,7 +1146,7 @@ pub fn pty_smoke(state: &HostState) -> Result<serde_json::Value, String> {
         std::fs::write(dir.join("src/index.ts"), name).map_err(|e| e.to_string())?;
         let (root, id) = crate::workspace_ops::ensure_linked_workspace_registered(state, &dir)?;
         let binding = PtyMcpBinding::open(state, &id)?;
-        state.pty.create_session(None, id, &root, 90, 24, binding)
+        state.pty.create_session(None, id, &root, 90, 24, binding, None)
     };
     let send = |session: &PtySessionDto, prefix: &str| {
         // Generate the markers in the shell so command echo alone cannot pass.

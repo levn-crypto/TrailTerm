@@ -83,6 +83,10 @@ impl Native {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        Self::connect(cmd, false)
+    }
+
+    fn connect(mut cmd: Command, experimental: bool) -> Result<Self, String> {
         let mut process = cmd.spawn().map_err(|e| format!("Codex startup failed: {e}"))?;
         let input = process.stdin.take().unwrap();
         let mut reader = BufReader::new(process.stdout.take().unwrap());
@@ -97,7 +101,7 @@ impl Native {
             }
         });
         let mut client = Self { process, input, messages };
-        client.call(1, "initialize", json!({"clientInfo":{"name":"agent-editor-desktop","version":"0.1.0"}}))?;
+        client.call(1, "initialize", json!({"clientInfo":{"name":"agent-editor-desktop","version":"0.1.0"},"capabilities":{"experimentalApi":experimental}}))?;
         client.write(&json!({"method":"initialized"}))?;
         Ok(client)
     }
@@ -132,6 +136,22 @@ impl Native {
         self.call(2, "config/read", json!({"includeLayers":false}))?
             .get("config").cloned().ok_or_else(|| "Missing effective configuration".into())
     }
+}
+
+pub(crate) fn fork_thread(exe: &Path, cwd: &Path, source: &Path, parent: &str, turn: &str) -> Result<Value, String> {
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(cwd).args(["app-server", "-c", "features.hooks=false", "-c", "notify=[]"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)] {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut client = Native::connect(cmd, true)?;
+    let result = client.call(2, "thread/fork", json!({
+        "threadId":parent, "path":source, "lastTurnId":turn,
+        "excludeTurns":true, "deferGoalContinuation":true
+    }))?;
+    Ok(result["thread"].clone())
 }
 
 fn enabled_extensions(config: &Value) -> Result<Vec<String>, String> {

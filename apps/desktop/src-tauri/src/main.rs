@@ -20,6 +20,7 @@ mod s103_smoke;
 mod search_git_ops;
 mod session;
 mod session_inspector_ops;
+mod agent_fork;
 mod test_runner;
 mod ui_state;
 mod watcher;
