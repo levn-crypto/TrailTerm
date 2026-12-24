@@ -187,8 +187,9 @@ export function SessionInspectorModal({ open, onClose, onInjectTerminal, onNotif
       setAiFeedback({
         packet: handoff,
         error: true,
-        needsSettings: message === "workspace_ai_not_configured",
+        needsSettings: message === "workspace_ai_not_configured" || message === "workspace_ai_config_failed",
         message: message === "workspace_ai_not_configured" ? t("sess.workspaceAiNeedsApi")
+          : message === "workspace_ai_config_failed" ? t("settings.aiLoadFailed")
           : message === "workspace_ai_request_failed" ? t("sess.workspaceAiRequestFailed")
             : message === "workspace_ai_failed" ? t("sess.workspaceAiFailed") : message,
       });

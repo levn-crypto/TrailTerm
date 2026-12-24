@@ -155,7 +155,6 @@ jobs:
           if (-not $msi) { throw "Missing MSI installer under target/release/bundle/msi" }
           Copy-Item -LiteralPath $nsis.FullName -Destination "$stage/$($nsis.Name)" -Force
           Copy-Item -LiteralPath $msi.FullName -Destination "$stage/$($msi.Name)" -Force
-          Copy-Item -LiteralPath "$reportDir/checksums.txt" -Destination "$stage/checksums-windows-x64.txt" -Force
           Copy-Item -LiteralPath "$reportDir/release-manifest.json" -Destination "$stage/release-manifest-windows-x64.json" -Force
           Copy-Item -LiteralPath "$reportDir/THIRD-PARTY-NOTICES.txt" -Destination "$stage/THIRD-PARTY-NOTICES-windows-x64.txt" -Force
           Copy-Item -LiteralPath "$reportDir/MPL-SOURCES.zip" -Destination "$stage/MPL-SOURCES-windows-x64.zip" -Force
@@ -236,7 +235,6 @@ jobs:
           DMG="$(find target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' | sort | tail -n 1)"
           test -n "$DMG"
           cp -f "$DMG" "$STAGE/"
-          cp -f "$REPORT_DIR/checksums-macos-arm64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/release-manifest-macos-arm64.json" "$STAGE/"
           cp -f "$REPORT_DIR/THIRD-PARTY-NOTICES-macos-arm64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/MPL-SOURCES-macos-arm64.zip" "$STAGE/"
@@ -333,7 +331,6 @@ jobs:
           test -n "$APPIMAGE"
           cp -f "$DEB" "$STAGE/"
           cp -f "$APPIMAGE" "$STAGE/"
-          cp -f "$REPORT_DIR/checksums-linux-x64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/release-manifest-linux-x64.json" "$STAGE/"
           cp -f "$REPORT_DIR/THIRD-PARTY-NOTICES-linux-x64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/MPL-SOURCES-linux-x64.zip" "$STAGE/"
@@ -366,6 +363,10 @@ jobs:
       - name: Deduplicate release assets and generate SHA256SUMS.txt
         run: |
           mkdir -p release-assets
+          cmp -s downloaded/release-windows-x64/sbom.cdx.json downloaded/release-macos-arm64/sbom.cdx.json
+          cmp -s downloaded/release-windows-x64/sbom.cdx.json downloaded/release-linux-x64/sbom.cdx.json
+          cmp -s downloaded/release-windows-x64/LICENSE.txt downloaded/release-macos-arm64/LICENSE.txt
+          cmp -s downloaded/release-windows-x64/LICENSE.txt downloaded/release-linux-x64/LICENSE.txt
           for dir in downloaded/release-windows-x64 downloaded/release-macos-arm64 downloaded/release-linux-x64; do
             for file in "$dir"/*; do
               name="$(basename "$file")"
@@ -378,7 +379,9 @@ jobs:
               fi
             done
           done
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          (cd release-assets && LC_ALL=C sha256sum *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
           ls -la release-assets
           cat release-assets/SHA256SUMS.txt
 
@@ -389,7 +392,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           IS_PRE: ${{ needs.resolve-version.outputs.is_prerelease }}
         run: |
-          NOTES="$(printf 'TrailTerm %s (Windows x64, macOS ARM64, Linux x64) - Unsigned preview release.\n\nVerify downloads against SHA256SUMS.txt or the per-platform checksums-*.txt files.\nInspect sbom.cdx.json, release-manifest-*.json, and THIRD-PARTY-NOTICES-*.txt for dependency and licensing details.\nNote: macOS and Linux builds are unsigned/unnotarized test candidates.\n' "$TAG")"
+          NOTES="$(printf 'TrailTerm %s (Windows x64, macOS ARM64, Linux x64) - Unsigned preview release.\n\nVerify downloads against SHA256SUMS.txt.\nInspect sbom.cdx.json, release-manifest-*.json, and THIRD-PARTY-NOTICES-*.txt for dependency and licensing details.\nNote: macOS and Linux builds are unsigned/unnotarized test candidates.\n' "$TAG")"
           GH_ARGS=(
             release create "$TAG"
             --repo "$GH_REPO"

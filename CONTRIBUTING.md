@@ -26,7 +26,7 @@ If dependencies are missing, run `cargo fetch --locked` and `npm --prefix apps/d
 
 These are integration paths in the source. No CLI version is certified by this preview. Report the exact version you tested. Use PowerShell's Get-Command for discovery, then launch the CLI in the project terminal.
 
-Windows x64 check on 2026-12-22: `claude --version` returned 2.1.333 and `agy --version` returned 1.5.32. PowerShell did not find `codex` on PATH in this test environment. These checks cover executable discovery and version output only. Authenticated sessions, resume and MCP calls were not exercised.
+CI builds cover Windows x64, macOS ARM64, and Linux x64. On Windows x64, isolated native session-fork tests have been exercised for Codex, Pi, OpenCode v2, and Claude Code (truncation and launch validation), while authenticated interactive sessions across all CLIs remain user-verified.
 
 | CLI | Discovery | Launch | Local history | Fork / Resume | Handoff | Semantic MCP |
 | --- | --- | --- | --- | --- | --- | --- |

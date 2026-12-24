@@ -11,7 +11,9 @@
 
 **Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.1.0 · [MIT](LICENSE)**
 
-可前往 [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) 下载预编译安装包（**Windows x64** NSIS/MSI、**macOS ARM64** `.dmg`、**Linux x64** `.deb` / `.AppImage`）并对照 `SHA256SUMS.txt` 校验；也可在本地执行 `npm --prefix apps/desktop run bundle:windows` / `bundle:unix` 构建，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动生成三端草稿 Release（含各平台许可声明 / `MPL-SOURCES` 与 CycloneDX SBOM）。所有产物均为**未签名、未公证**的预览构建（可能会触发 Windows SmartScreen 或 macOS Gatekeeper 提示；macOS/Linux 实机桌面交互仍待验证；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
+前往 [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) 查看 **Windows x64** NSIS/MSI、**macOS ARM64** `.dmg` 和 **Linux x64** `.deb` / `.AppImage` 安装包。下载后请对照 `SHA256SUMS.txt` 校验。如果暂时没有对应的安装包，可按[源码构建说明](#从源码构建)准备环境，再运行 `npm --prefix apps/desktop run bundle:windows` 或 `npm --prefix apps/desktop run bundle:unix`。
+
+[发布工作流](.github/workflows/desktop-release.yml) 会为 `v*` 标签生成发布草稿，包含各平台许可声明、`MPL-SOURCES` 压缩包和 CycloneDX SBOM。预览构建均**未签名、未公证**，可能触发 Windows SmartScreen 或 macOS Gatekeeper 提示。macOS 和 Linux 的桌面交互仍待实机验证，默认在线插件源仍未启用。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
 
 ![TrailTerm 终端显示价格计算差异和两项通过的测试，右侧 Git 面板列出两个改动文件](.github/assets/terminal-review.png)
 

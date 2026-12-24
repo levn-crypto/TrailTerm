@@ -1,6 +1,5 @@
 //! Semantic Git Commit Message generator:
-//! Priority 1: User-configured OpenAI-compatible API (DeepSeek / Qwen / OpenAI / Ollama).
-//! Priority 2: Local installed AI CLI (`claude -p` / `codex exec`) non-interactive fallback.
+//! Use only the saved API or CLI mode. A failed request never switches providers.
 //! Sensitive files (`.env*`, `*.key`, etc.) are strictly excluded before prompt assembly.
 
 use crate::commands::HostState;
@@ -20,9 +19,23 @@ const MAX_PROMPT_DIFF_CHARS: usize = 8000;
 const API_TIMEOUT_SECS: u64 = 25;
 const CLI_TIMEOUT_SECS: u64 = 40;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AiMode {
+    Api,
+    Cli,
+}
+
+// Only an absent field indicates a legacy file. An explicit null is invalid.
+fn deserialize_saved_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<AiMode>, D::Error> {
+    AiMode::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredAiConfig {
+    #[serde(default, deserialize_with = "deserialize_saved_mode", skip_serializing_if = "Option::is_none")]
+    mode: Option<AiMode>,
     #[serde(default)]
     api_base_url: String,
     /// Legacy plaintext field: accepted only for one-time migration and never serialized back to disk.
@@ -34,7 +47,7 @@ struct StoredAiConfig {
     api_key_hint: String,
     #[serde(default)]
     model: String,
-    #[serde(default = "default_cli_pref")]
+    #[serde(default)]
     cli_preference: String,
     #[serde(default)]
     cli_model: String,
@@ -43,6 +56,36 @@ struct StoredAiConfig {
 }
 
 impl StoredAiConfig {
+    fn mode(&self) -> AiMode {
+        // Older versions inferred the mode from the API fields. Never route a
+        // partial API configuration to a CLI just because one field is missing.
+        self.mode.unwrap_or_else(|| {
+            if self.api_base_url.trim().is_empty() && self.model.trim().is_empty() && !self.has_api_key() {
+                AiMode::Cli
+            } else {
+                AiMode::Api
+            }
+        })
+    }
+
+    fn api_ready(&self) -> bool {
+        self.mode() == AiMode::Api && !self.api_base_url.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
+    fn public_config(&self, migration_error: Option<String>) -> Value {
+        json!({
+            "mode": self.mode(),
+            "apiBaseUrl": self.api_base_url,
+            "model": self.model,
+            "cliPreference": self.cli_preference,
+            "cliModel": self.cli_model,
+            "cliEffort": if self.cli_effort.is_empty() { "low" } else { &self.cli_effort },
+            "hasApiKey": self.has_api_key(),
+            "apiKeyHint": self.key_hint(),
+            "migrationError": migration_error,
+        })
+    }
+
     fn has_api_key(&self) -> bool {
         !self.sealed_api_key.trim().is_empty() || !self.api_key.trim().is_empty()
     }
@@ -159,7 +202,7 @@ try {
   if($plain){[Array]::Clear($plain,0,$plain.Length)}
 }
 "#;
-    let binding = api_base_url.trim().to_ascii_lowercase();
+    let binding = api_base_url.trim();
     let payload = format!("{binding}\n{}", b64_encode(secret.as_bytes()));
     run_dpapi_ps(script, payload.as_bytes())
 }
@@ -188,7 +231,7 @@ try {
   if($plain){[Array]::Clear($plain,0,$plain.Length)}
 }
 "#;
-    let binding = api_base_url.trim().to_ascii_lowercase();
+    let binding = api_base_url.trim();
     let payload = format!("{binding}\n{}", cipher_b64.trim());
     let out_b64 = run_dpapi_ps(script, payload.as_bytes())?;
     let bytes = b64_decode(&out_b64)?;
@@ -244,6 +287,7 @@ fn default_cli_effort() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveAiConfigInput {
+    mode: AiMode,
     pub api_base_url: String,
     pub api_key: Option<String>,
     pub clear_api_key: Option<bool>,
@@ -266,22 +310,36 @@ static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn read_config_file(path: &Path) -> Result<StoredAiConfig, String> {
     match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|_| "Invalid AI configuration".to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StoredAiConfig {
-            cli_preference: default_cli_pref(),
-            cli_effort: default_cli_effort(),
-            ..StoredAiConfig::default()
-        }),
+        Ok(raw) if raw.trim_start().starts_with('{') => {
+            let mut cfg: StoredAiConfig = serde_json::from_str(&raw)
+                .map_err(|_| "Invalid AI configuration".to_string())?;
+            if cfg.cli_preference.trim().is_empty() {
+                if cfg.mode() == AiMode::Cli {
+                    return Err("Missing AI CLI preference".into());
+                }
+                cfg.cli_preference = default_cli_pref();
+            }
+            Ok(cfg)
+        }
+        Ok(_) => Err("Invalid AI configuration".into()),
+        // A dangling config symlink also returns NotFound when read.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(StoredAiConfig {
+                mode: Some(AiMode::Cli),
+                cli_preference: default_cli_pref(),
+                cli_effort: default_cli_effort(),
+                ..StoredAiConfig::default()
+            })
+        }
         Err(e) => Err(e.to_string()),
     }
 }
 
-fn read_stored_config_with_status(path: &Path) -> (StoredAiConfig, Option<String>) {
+fn read_stored_config_with_status(path: &Path) -> Result<(StoredAiConfig, Option<String>), String> {
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = match read_config_file(path) {
-        Ok(cfg) => cfg,
-        Err(e) => return (StoredAiConfig::default(), Some(e)),
-    };
+    let mut cfg = read_config_file(path)?;
     let mut migration_error: Option<String> = None;
     // One-time transparent migration from legacy plaintext `apiKey` to an OS-protected credential.
     if cfg.sealed_api_key.trim().is_empty() && !cfg.api_key.trim().is_empty() {
@@ -310,14 +368,18 @@ fn read_stored_config_with_status(path: &Path) -> (StoredAiConfig, Option<String
             }
         }
     }
-    (cfg, migration_error)
+    Ok((cfg, migration_error))
 }
 
-fn read_stored_config_at(path: &Path) -> StoredAiConfig {
-    read_stored_config_with_status(path).0
+fn read_stored_config_at(path: &Path) -> Result<StoredAiConfig, String> {
+    let (cfg, migration_error) = read_stored_config_with_status(path)?;
+    match migration_error {
+        Some(error) => Err(error),
+        None => Ok(cfg),
+    }
 }
 
-fn read_stored_config(state: &HostState) -> StoredAiConfig {
+fn read_stored_config(state: &HostState) -> Result<StoredAiConfig, String> {
     read_stored_config_at(&config_path(state))
 }
 
@@ -336,14 +398,45 @@ fn save_config_at(path: &Path, input: SaveAiConfigInput) -> Result<StoredAiConfi
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let old = read_config_file(path)?;
     let mut cfg = old.clone();
-    let new_url = input.api_base_url.trim().to_string();
-    cfg.api_base_url = new_url.clone();
-    cfg.model = input.model.trim().to_string();
+    // Clearing a key is an independent action, even for an incomplete legacy configuration.
     if input.clear_api_key.unwrap_or(false) {
+        cfg.mode = Some(old.mode());
         cfg.api_key.clear();
         cfg.sealed_api_key.clear();
         cfg.api_key_hint.clear();
-    } else if let Some(key) = input.api_key
+        commit_config(path, &old, &cfg)?;
+        return Ok(cfg);
+    }
+    cfg.mode = Some(input.mode);
+    match input.mode {
+        AiMode::Api => {
+            cfg.api_base_url = validate_api_base_url(&input.api_base_url)?;
+            cfg.model = input.model.trim().to_string();
+            if cfg.model.is_empty() {
+                return Err("API model is required".into());
+            }
+        }
+        AiMode::Cli => {
+            let pref = input.cli_preference.as_deref().unwrap_or_default().trim().to_ascii_lowercase();
+            if pref != "auto" && !crate::agent_registry::find_agent(&pref)
+                .is_some_and(|spec| crate::agent_registry::supports_prompt_cli(&spec))
+            {
+                return Err("Invalid AI CLI preference".into());
+            }
+            cfg.cli_preference = pref;
+            if let Some(cm) = input.cli_model {
+                cfg.cli_model = cm.trim().to_string();
+            }
+            if let Some(ce) = input.cli_effort {
+                let e = ce.trim().to_ascii_lowercase();
+                if matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max" | "default") {
+                    cfg.cli_effort = e;
+                }
+            }
+        }
+    }
+    if input.mode == AiMode::Api
+        && let Some(key) = input.api_key
         && !key.trim().is_empty()
     {
         let trimmed = key.trim();
@@ -356,32 +449,14 @@ fn save_config_at(path: &Path, input: SaveAiConfigInput) -> Result<StoredAiConfi
         cfg.api_key_hint = mask_key(cfg.api_key.trim());
         cfg.api_key.clear();
     } else if !cfg.sealed_api_key.trim().is_empty()
-        && old.api_base_url.trim() != new_url
+        && old.api_base_url.trim() != cfg.api_base_url.trim()
     {
         // Re-bind the protected credential when API Base URL changes while keeping existing key.
         let plain = unprotect_api_key(&cfg.sealed_api_key, &old.api_base_url)
             .map_err(|_| "修改 API Base URL 时无法解密旧密钥，请重新输入 API Key".to_string())?;
-        cfg.sealed_api_key = protect_api_key(&plain, &new_url)?;
+        cfg.sealed_api_key = protect_api_key(&plain, &cfg.api_base_url)?;
         cfg.api_key_hint = mask_key(&plain);
         cfg.api_key.clear();
-    }
-    if let Some(pref) = input.cli_preference {
-        let p = pref.trim().to_ascii_lowercase();
-        if p == "auto"
-            || crate::agent_registry::find_agent(&p)
-                .is_some_and(|spec| crate::agent_registry::supports_prompt_cli(&spec))
-        {
-            cfg.cli_preference = p;
-        }
-    }
-    if let Some(cm) = input.cli_model {
-        cfg.cli_model = cm.trim().to_string();
-    }
-    if let Some(ce) = input.cli_effort {
-        let e = ce.trim().to_ascii_lowercase();
-        if matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max" | "default") {
-            cfg.cli_effort = e;
-        }
     }
     commit_config(path, &old, &cfg)?;
     Ok(cfg)
@@ -405,17 +480,8 @@ fn mask_key(key: &str) -> String {
 pub async fn load_ai_commit_config(state: tauri::State<'_, HostState>) -> Result<Value, String> {
     let path = config_path(&state);
     let (cfg, migration_error) = tauri::async_runtime::spawn_blocking(move || read_stored_config_with_status(&path))
-        .await.map_err(|e| e.to_string())?;
-    Ok(json!({
-        "apiBaseUrl": cfg.api_base_url,
-        "model": cfg.model,
-        "cliPreference": if cfg.cli_preference.is_empty() { "auto" } else { &cfg.cli_preference },
-        "cliModel": cfg.cli_model,
-        "cliEffort": if cfg.cli_effort.is_empty() { "low" } else { &cfg.cli_effort },
-        "hasApiKey": cfg.has_api_key(),
-        "apiKeyHint": cfg.key_hint(),
-        "migrationError": migration_error,
-    }))
+        .await.map_err(|e| e.to_string())??;
+    Ok(cfg.public_config(migration_error))
 }
 
 #[tauri::command]
@@ -426,15 +492,7 @@ pub async fn save_ai_commit_config(
     let path = config_path(&state);
     let cfg = tauri::async_runtime::spawn_blocking(move || save_config_at(&path, input))
         .await.map_err(|e| e.to_string())??;
-    Ok(json!({
-        "apiBaseUrl": cfg.api_base_url,
-        "model": cfg.model,
-        "cliPreference": cfg.cli_preference,
-        "cliModel": cfg.cli_model,
-        "cliEffort": if cfg.cli_effort.is_empty() { "low" } else { &cfg.cli_effort },
-        "hasApiKey": cfg.has_api_key(),
-        "apiKeyHint": cfg.key_hint(),
-    }))
+    Ok(cfg.public_config(None))
 }
 
 fn build_diff_context(workspace_id: &str, root: &Path) -> Result<String, String> {
@@ -1082,11 +1140,75 @@ pub(crate) fn analyze_workspace_handoff(
     system: &str,
     prompt: &str,
 ) -> Result<String, &'static str> {
-    let cfg = read_stored_config(state);
-    if cfg.api_base_url.trim().is_empty() || cfg.model.trim().is_empty() {
+    let cfg = read_stored_config(state).map_err(|_| "workspace_ai_config_failed")?;
+    if !cfg.api_ready() {
         return Err("workspace_ai_not_configured");
     }
     call_openai_compat_api(&cfg, system, prompt, 1300, false).map_err(|_| "workspace_ai_request_failed")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AiRoute {
+    Api,
+    Cli(String),
+}
+
+fn is_cli_installed(cli: &str) -> bool {
+    if cli == "agy" {
+        resolve_cli_executable("agy").is_ok() || resolve_cli_executable("gemini").is_ok()
+    } else {
+        resolve_cli_executable(cli).is_ok()
+    }
+}
+
+fn select_ai_route(cfg: &StoredAiConfig, has_cli: impl Fn(&str) -> bool) -> Result<AiRoute, String> {
+    if cfg.mode() == AiMode::Api {
+        if !cfg.api_ready() {
+            return Err("API Base URL and Model must both be configured in API mode".to_string());
+        }
+        return Ok(AiRoute::Api);
+    }
+    let pref = cfg.cli_preference.trim().to_ascii_lowercase();
+    if pref.is_empty() {
+        return Err("Missing AI CLI preference".into());
+    }
+    if pref != "auto" {
+        return Ok(AiRoute::Cli(pref));
+    }
+    for cli in ["claude", "codex", "agy", "opencode", "pi"] {
+        if has_cli(cli) {
+            return Ok(AiRoute::Cli(cli.to_string()));
+        }
+    }
+    Err("No installed local AI CLI found (configure an API endpoint or install claude/codex/agy/opencode/pi)".to_string())
+}
+
+fn dispatch_ai_route<FApi, FCli>(
+    cfg: &StoredAiConfig,
+    has_cli: impl Fn(&str) -> bool,
+    call_api: FApi,
+    call_cli: FCli,
+) -> Result<(String, String, Value, Value), String>
+where
+    FApi: FnOnce() -> Result<String, String>,
+    FCli: FnOnce(&str) -> Result<String, String>,
+{
+    match select_ai_route(cfg, has_cli)? {
+        AiRoute::Api => call_api()
+            .map(|msg| (msg, "api".to_string(), json!(cfg.model), Value::Null))
+            .map_err(|e| format!("API: {e}")),
+        AiRoute::Cli(cli) => {
+            let effort = if cfg.cli_effort.is_empty() { "low" } else { cfg.cli_effort.as_str() };
+            let model_note = if cfg.cli_model.trim().is_empty() {
+                Value::Null
+            } else {
+                Value::String(cfg.cli_model.trim().to_string())
+            };
+            call_cli(&cli)
+                .map(|msg| (msg, cli.clone(), model_note, json!(effort)))
+                .map_err(|e| format!("{cli}: {e}"))
+        }
+    }
 }
 
 pub(crate) fn run_configured_ai_prompt(
@@ -1098,39 +1220,15 @@ pub(crate) fn run_configured_ai_prompt(
     single_line: bool,
 ) -> Result<Value, String> {
     let t0 = Instant::now();
-    let cfg = read_stored_config(state);
-    let mut errors: Vec<String> = Vec::new();
-
-    if !cfg.api_base_url.trim().is_empty() && !cfg.model.trim().is_empty() {
-        match call_openai_compat_api(&cfg, sys_prompt, user_prompt, max_tokens, single_line) {
-            Ok(msg) => {
-                return Ok(json!({
-                    "message": msg,
-                    "provider": "api",
-                    "model": cfg.model,
-                    "effort": Value::Null,
-                    "elapsedMs": t0.elapsed().as_millis() as u64,
-                }));
-            }
-            Err(e) => errors.push(format!("API: {e}")),
-        }
-    }
-
+    let cfg = read_stored_config(state)?;
     let combined = format!("{sys_prompt}\n\n{user_prompt}");
-    let cli_order: Vec<String> = if cfg.cli_preference.is_empty() || cfg.cli_preference == "auto" {
-        vec![
-            "claude".into(),
-            "codex".into(),
-            "agy".into(),
-            "opencode".into(),
-            "pi".into(),
-        ]
-    } else {
-        vec![cfg.cli_preference.clone()]
-    };
     let effort = if cfg.cli_effort.is_empty() { "low" } else { cfg.cli_effort.as_str() };
-    for cli in &cli_order {
-        let res = match cli.as_str() {
+
+    let (msg, provider, model, effort_val) = dispatch_ai_route(
+        &cfg,
+        is_cli_installed,
+        || call_openai_compat_api(&cfg, sys_prompt, user_prompt, max_tokens, single_line),
+        |cli| match cli {
             "claude" => call_claude_cli(root, &combined, &cfg.cli_model, effort, single_line),
             "codex" => call_codex_cli(root, &combined, &cfg.cli_model, effort, single_line),
             "agy" => call_agy_cli(root, &combined, &cfg.cli_model, single_line),
@@ -1140,27 +1238,16 @@ pub(crate) fn run_configured_ai_prompt(
                 Some(spec) => call_custom_prompt_cli(root, &spec, &combined, single_line),
                 None => Err(format!("unsupported CLI '{other}'")),
             },
-        };
-        match res {
-            Ok(msg) => {
-                let model_note = if cfg.cli_model.trim().is_empty() {
-                    Value::Null
-                } else {
-                    Value::String(cfg.cli_model.trim().to_string())
-                };
-                return Ok(json!({
-                    "message": msg,
-                    "provider": cli,
-                    "model": model_note,
-                    "effort": effort,
-                    "elapsedMs": t0.elapsed().as_millis() as u64,
-                }));
-            }
-            Err(e) => errors.push(format!("{cli}: {e}")),
-        }
-    }
+        },
+    )?;
 
-    Err(format!("AI request failed ({})", errors.join(" | ")))
+    Ok(json!({
+        "message": msg,
+        "provider": provider,
+        "model": model,
+        "effort": effort_val,
+        "elapsedMs": t0.elapsed().as_millis() as u64,
+    }))
 }
 
 #[tauri::command]
@@ -1227,6 +1314,101 @@ mod tests {
         assert_eq!(mask_key("sk-1234567890abcdef"), "sk-••••cdef");
     }
 
+    #[test]
+    fn only_a_missing_config_defaults_to_auto_cli() {
+        let dir = std::env::temp_dir().join(format!("ae-ai-read-{}", temp_nonce()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        let fresh = read_stored_config_at(&path).unwrap();
+        assert_eq!(fresh.public_config(None)["mode"], "cli");
+        assert_eq!(fresh.cli_preference, "auto");
+        assert!(read_stored_config_at(&dir).is_err());
+        for invalid in [
+            "{", "{}", "[]", r#"{"model":42}"#,
+            r#"{"mode":"unknown","cliPreference":"auto"}"#,
+            r#"{"mode":null,"cliPreference":"auto"}"#,
+            r#"{"mode":"cli","cliPreference":" "}"#,
+            r#"{"modeTypo":"api","cliPreference":"auto"}"#,
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert!(read_stored_config_at(&path).is_err());
+            assert!(read_stored_config_with_status(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        }
+        fs::write(&path, r#"{"cliPreference":"codex"}"#).unwrap();
+        let legacy = read_stored_config_at(&path).unwrap();
+        assert_eq!(select_ai_route(&legacy, |_| false).unwrap(), AiRoute::Cli("codex".into()));
+        fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("missing"), &path).unwrap();
+            assert!(read_stored_config_at(&path).is_err());
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_a_legacy_key_does_not_save_drafts_or_switch_providers() {
+        let dir = std::env::temp_dir().join(format!("ae-ai-clear-{}", temp_nonce()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{"mode":"cli","cliPreference":"pi","apiKey":"legacy"}"#).unwrap();
+        let clear: SaveAiConfigInput = serde_json::from_value(json!({
+            "mode": "api", "apiBaseUrl": "https://draft.invalid", "model": "", "clearApiKey": true
+        })).unwrap();
+        save_config_at(&path, clear).unwrap();
+        let cfg = read_stored_config_at(&path).unwrap();
+        assert!(!cfg.has_api_key());
+        assert!(cfg.api_base_url.is_empty());
+        assert_eq!(select_ai_route(&cfg, |_| true).unwrap(), AiRoute::Cli("pi".into()));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_mode_controls_dispatch_and_preserves_inactive_settings() {
+        let dir = std::env::temp_dir().join(format!("ae-ai-mode-{}", temp_nonce()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        let url = "https://api.example.invalid/Tenant";
+        fs::write(&path, json!({
+            "apiBaseUrl": url, "model": "original", "sealedApiKey": "sealed-placeholder"
+        }).to_string()).unwrap();
+        let legacy = read_stored_config_at(&path).unwrap();
+        assert_eq!(legacy.public_config(None)["mode"], "api");
+        assert!(legacy.api_ready());
+        let input: SaveAiConfigInput = serde_json::from_value(json!({
+            "mode": "cli", "apiBaseUrl": "https://unsaved.invalid", "model": "unsaved",
+            "apiKey": "unsaved", "cliPreference": "codex", "cliModel": "cli-model"
+        })).unwrap();
+        save_config_at(&path, input).unwrap();
+        let cli = read_stored_config_at(&path).unwrap();
+        assert_eq!(cli.public_config(None)["mode"], "cli");
+        assert!(!cli.api_ready());
+        assert_eq!(cli.api_base_url, url);
+        assert_eq!(cli.model, "original");
+        assert_eq!(cli.sealed_api_key, "sealed-placeholder");
+        assert!(!cli.public_config(None).to_string().contains("sealed-placeholder"));
+        assert_eq!(select_ai_route(&cli, |_| true).unwrap(), AiRoute::Cli("codex".into()));
+
+        let mut api: SaveAiConfigInput = serde_json::from_value(json!({
+            "mode": "api", "apiBaseUrl": url, "model": " ", "cliPreference": "auto"
+        })).unwrap();
+        assert!(save_config_at(&path, api.clone()).is_err());
+        assert_eq!(read_stored_config_at(&path).unwrap().mode(), AiMode::Cli);
+        api.model = "updated".into();
+        save_config_at(&path, api).unwrap();
+        let restored = read_stored_config_at(&path).unwrap();
+        assert!(restored.api_ready());
+        assert_eq!(restored.cli_preference, "codex");
+        assert_eq!(restored.cli_model, "cli-model");
+        assert_eq!(restored.sealed_api_key, "sealed-placeholder");
+        assert_eq!(select_ai_route(&restored, |_| panic!("must not probe CLI")).unwrap(), AiRoute::Api);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires an unlocked native test keyring"]
@@ -1236,13 +1418,14 @@ mod tests {
         let path = dir.join("config.json");
         let key = "sk-test-legacy-123456";
         fs::write(&path, json!({"apiBaseUrl":"https://example.invalid/A","apiKey":key}).to_string()).unwrap();
-        let migrated = read_stored_config_at(&path);
+        let migrated = read_stored_config_at(&path).unwrap();
         assert_eq!(resolve_runtime_api_key(&migrated).unwrap(), key);
         assert!(!fs::read_to_string(&path).unwrap().contains(key));
         let mut tampered = migrated.clone();
         tampered.api_base_url = "https://example.invalid/a".into();
         assert!(resolve_runtime_api_key(&tampered).is_err());
         let input = SaveAiConfigInput {
+            mode: AiMode::Api,
             api_base_url: tampered.api_base_url, api_key: None, clear_api_key: None,
             model: "test".into(), cli_preference: None, cli_model: None, cli_effort: None,
         };
@@ -1265,7 +1448,8 @@ mod tests {
         let saved = save_config_at(
             &cfg_file,
             SaveAiConfigInput {
-                api_base_url: "https://api.example.invalid/v1".to_string(),
+                mode: AiMode::Api,
+                api_base_url: "https://api.example.invalid/V1".to_string(),
                 api_key: Some("sk-synthetic-test-secret-9999".to_string()),
                 clear_api_key: None,
                 model: "demo-model".to_string(),
@@ -1286,11 +1470,14 @@ mod tests {
         let mut tampered = saved.clone();
         tampered.api_base_url = "https://evil.example.invalid/v1".to_string();
         assert!(resolve_runtime_api_key(&tampered).is_err());
+        tampered.api_base_url = "https://api.example.invalid/v1".to_string();
+        assert!(resolve_runtime_api_key(&tampered).is_err());
 
         // 3. Updating URL without retyping key re-seals cleanly
         let rebound = save_config_at(
             &cfg_file,
             SaveAiConfigInput {
+                mode: AiMode::Api,
                 api_base_url: "https://api2.example.invalid/v1".to_string(),
                 api_key: None,
                 clear_api_key: None,
@@ -1310,7 +1497,7 @@ mod tests {
             "model": "legacy-model"
         });
         fs::write(&cfg_file, legacy_json.to_string()).unwrap();
-        let migrated = read_stored_config_at(&cfg_file);
+        let migrated = read_stored_config_at(&cfg_file).unwrap();
         let migrated_disk = fs::read_to_string(&cfg_file).unwrap();
         assert!(!migrated_disk.contains("sk-legacy-plaintext-1234"));
         assert!(migrated.has_api_key());
@@ -1327,6 +1514,7 @@ mod tests {
             let err = save_config_at(
                 &cfg_file,
                 SaveAiConfigInput {
+                    mode: AiMode::Api,
                     api_base_url: "https://new.example.invalid/v1".to_string(),
                     api_key: Some("sk-must-not-leak-8888".to_string()),
                     clear_api_key: None,
@@ -1340,7 +1528,7 @@ mod tests {
             assert!(!err.contains("sk-must-not-leak-8888"));
         }
         // Original config must still be intact and decryptable after failed write!
-        let still_valid = read_stored_config_at(&cfg_file);
+        let still_valid = read_stored_config_at(&cfg_file).unwrap();
         assert_eq!(still_valid.api_base_url, "https://legacy.example.invalid/v1");
         assert_eq!(resolve_runtime_api_key(&still_valid).unwrap(), "sk-legacy-plaintext-1234");
         let stray: Vec<_> = fs::read_dir(&dir)
@@ -1362,7 +1550,7 @@ mod tests {
                 .share_mode(1) // allow read, block rename/delete
                 .open(&cfg_file)
                 .unwrap();
-            let (_cfg, mig_err) = read_stored_config_with_status(&cfg_file);
+            let (_cfg, mig_err) = read_stored_config_with_status(&cfg_file).unwrap();
             let msg = mig_err.expect("locked legacy file must report migrationError");
             assert!(!msg.contains("sk-legacy-plaintext-1234"));
         }
@@ -1375,6 +1563,7 @@ mod tests {
 
         // Retry with a model-only save after the lock is released.
         let retry = save_config_at(&cfg_file, SaveAiConfigInput {
+            mode: AiMode::Api,
             api_base_url: "https://legacy.example.invalid/v1".into(),
             api_key: None,
             clear_api_key: None,
@@ -1440,5 +1629,104 @@ mod tests {
         let extracted = extract_npm_shim_script(&cmd_file).unwrap();
         assert_eq!(extracted.canonicalize().unwrap(), js_file.canonicalize().unwrap());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_route_never_falls_back_from_api_or_across_clis() {
+        use std::cell::Cell;
+
+        // 1. Configured API failing must NEVER fall back to any installed CLI.
+        let api_cfg = StoredAiConfig {
+            api_base_url: "http://localhost:11434/v1".into(),
+            model: "local-model".into(),
+            cli_preference: "auto".into(),
+            ..StoredAiConfig::default()
+        };
+        let api_calls = Cell::new(0);
+        let cli_calls = Cell::new(0);
+        let err = dispatch_ai_route(
+            &api_cfg,
+            |_| true,
+            || {
+                api_calls.set(api_calls.get() + 1);
+                Err("connection refused".into())
+            },
+            |_| {
+                cli_calls.set(cli_calls.get() + 1);
+                Ok("should not run".into())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("API:"));
+        assert_eq!(api_calls.get(), 1);
+        assert_eq!(cli_calls.get(), 0);
+
+        // 2. Partial API configuration fails without invoking API or CLI.
+        for partial in [
+            StoredAiConfig {
+                mode: Some(AiMode::Api),
+                cli_preference: "auto".into(),
+                ..StoredAiConfig::default()
+            },
+            StoredAiConfig {
+                api_base_url: "http://localhost:11434/v1".into(),
+                ..StoredAiConfig::default()
+            },
+            StoredAiConfig {
+                model: "local-model".into(),
+                ..StoredAiConfig::default()
+            },
+        ] {
+            assert!(
+                dispatch_ai_route(
+                    &partial,
+                    |_| true,
+                    || panic!("api must not run"),
+                    |_| panic!("cli must not run"),
+                )
+                .is_err()
+            );
+        }
+
+        // 3. Auto CLI mode selects only the first installed CLI and never retries another.
+        let auto_cfg = StoredAiConfig {
+            cli_preference: "auto".into(),
+            ..StoredAiConfig::default()
+        };
+        assert_eq!(
+            select_ai_route(&auto_cfg, |c| matches!(c, "claude" | "codex")).unwrap(),
+            AiRoute::Cli("claude".into())
+        );
+        assert_eq!(
+            select_ai_route(&auto_cfg, |c| c == "pi").unwrap(),
+            AiRoute::Cli("pi".into())
+        );
+        assert!(select_ai_route(&auto_cfg, |_| false).is_err());
+
+        let attempted = std::cell::RefCell::new(Vec::new());
+        let cli_err = dispatch_ai_route(
+            &auto_cfg,
+            |c| matches!(c, "claude" | "codex" | "pi"),
+            || panic!("api must not run"),
+            |cli| {
+                attempted.borrow_mut().push(cli.to_string());
+                Err("quota exceeded".into())
+            },
+        )
+        .unwrap_err();
+        assert!(cli_err.starts_with("claude:"));
+        assert_eq!(*attempted.borrow(), vec!["claude"]);
+
+        // 4. Explicit CLI preference invokes only that CLI.
+        let explicit_cfg = StoredAiConfig {
+            cli_preference: "codex".into(),
+            cli_model: "gpt-5".into(),
+            cli_effort: "medium".into(),
+            ..StoredAiConfig::default()
+        };
+        assert_eq!(
+            select_ai_route(&explicit_cfg, |_| false).unwrap(),
+            AiRoute::Cli("codex".into())
+        );
     }
 }

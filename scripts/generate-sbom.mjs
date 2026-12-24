@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 
 const [repoRootArg, outDirArg, versionArg = "0.1.0"] = process.argv.slice(2);
 if (!repoRootArg || !outDirArg) {
@@ -112,12 +113,32 @@ const components = [...cargoComponents, ...npmComponents, ...nativeResources].so
   `${a.type}:${a.name}:${a.version}`.localeCompare(`${b.type}:${b.name}:${b.version}`),
 );
 
+function resolveDeterministicTimestamp(repoRoot) {
+  const epoch = process.env.SOURCE_DATE_EPOCH?.trim();
+  if (epoch && /^\d+$/.test(epoch)) {
+    return new Date(Number(epoch) * 1000).toISOString();
+  }
+  try {
+    const raw = execFileSync("git", ["-C", repoRoot, "log", "-1", "--format=%cI", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  } catch {
+    // Fall back to wall clock when invoked outside a Git checkout.
+  }
+  return new Date().toISOString();
+}
+
 const sbom = {
   bomFormat: "CycloneDX",
   specVersion: "1.5",
   version: 1,
   metadata: {
-    timestamp: new Date().toISOString(),
+    timestamp: resolveDeterministicTimestamp(repoRoot),
     component: {
       type: "application",
       name: "TrailTerm",

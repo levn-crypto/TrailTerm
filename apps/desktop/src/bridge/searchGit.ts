@@ -146,6 +146,7 @@ export interface RegisteredAgentDto {
 }
 
 export interface AiCommitConfigDto {
+  mode: "api" | "cli";
   migrationError?: string | null;
   apiBaseUrl: string;
   model: string;
@@ -182,6 +183,7 @@ export interface GeneratedCommitMsgDto {
 export async function loadAiCommitConfig(): Promise<AiCommitConfigDto> {
   if (!isTauriHost()) {
     return {
+      mode: "cli",
       apiBaseUrl: "",
       model: "",
       cliPreference: "auto",
@@ -195,6 +197,7 @@ export async function loadAiCommitConfig(): Promise<AiCommitConfigDto> {
 }
 
 export async function saveAiCommitConfig(input: {
+  mode: AiCommitConfigDto["mode"];
   apiBaseUrl: string;
   apiKey?: string;
   clearApiKey?: boolean;

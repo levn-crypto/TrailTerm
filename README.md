@@ -11,7 +11,9 @@ Run your own CLI, check what changed in Git, and leave a handoff for the next se
 
 **Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.1.0 · [MIT](LICENSE)**
 
-Download prebuilt installers from [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) (**Windows x64** NSIS/MSI, **macOS ARM64** `.dmg`, **Linux x64** `.deb` / `.AppImage`) and verify against `SHA256SUMS.txt`. You can also build locally with `npm --prefix apps/desktop run bundle:windows` or `bundle:unix`, or draft a multi-platform release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (includes per-platform notices/`MPL-SOURCES` and CycloneDX SBOM). All builds are **unsigned and unnotarized** preview candidates (expect Windows SmartScreen or macOS Gatekeeper warnings; interactive desktop sessions on macOS/Linux still need real-machine validation; default online plugin registry remains disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
+Check [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) for **Windows x64** NSIS/MSI, **macOS ARM64** `.dmg` and **Linux x64** `.deb` / `.AppImage` installers. Verify downloads against `SHA256SUMS.txt`. If an installer is unavailable, [build from source](#build-from-source) and run `npm --prefix apps/desktop run bundle:windows` or `npm --prefix apps/desktop run bundle:unix`.
+
+The [release workflow](.github/workflows/desktop-release.yml) prepares a draft for `v*` tags with per-platform notices, `MPL-SOURCES` archives and a CycloneDX SBOM. Preview builds are **unsigned and unnotarized**. Windows SmartScreen or macOS Gatekeeper may warn you. Interactive desktop sessions on macOS and Linux still need real-machine validation. The default online plugin registry remains disabled. The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
 
 ![TrailTerm showing a Python pricing diff, two passing tests and two changed files in the Git panel](.github/assets/terminal-review.png)
 

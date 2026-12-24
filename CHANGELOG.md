@@ -9,7 +9,7 @@
 - Added macOS ARM64 and Linux x64 native support: POSIX external file preview (`openat`/`O_NOFOLLOW`/`fstatfs` local-volume checks), shared `ae-credentials` crate (macOS Keychain and Linux Secret Service over session D-Bus with no plaintext fallback, plus serialized `trailterm-db` writes), unified Unix CLI discovery (`unix_cli` covering `PATH`, Homebrew, npm, pnpm, Volta, Bun, mise, asdf, and Cargo), and macOS/Ubuntu CI verification (`macos-15` and `ubuntu-latest`).
 - Added `.github/workflows/desktop-release.yml` and `scripts/release-unix.sh` for `v*` tags and manual dispatch to build unsigned, unnotarized draft releases across Windows x64 (NSIS/MSI), macOS ARM64 (`.dmg` with `icon.icns` and bundled `ae-proxy` sidecar check), and Linux x64 (`.deb`/`.AppImage`), including unified `SHA256SUMS.txt`, per-platform notices/`MPL-SOURCES`, `objc2`/`dlopen2` license supplements, and CycloneDX SBOM.
 
-## Unreleased · Windows source preview
+## Pre-v0.1.0 · Early Windows source preview
 
 - Added English and Chinese build instructions and a disposable Git review exercise.
 - Removed the legacy default plugin source and its download entries. Existing custom HTTPS sources remain configured. Local ZIP import remains available.

@@ -63,7 +63,32 @@ fn system_powershell() -> Result<PathBuf, String> {
     Ok(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
 }
 
-fn protect_secret(plain: &str, _id: &str) -> Result<String, String> {
+fn engine_tag(engine: &crate::models::DbEngine) -> &'static str {
+    match engine {
+        crate::models::DbEngine::Sqlite => "sqlite",
+        crate::models::DbEngine::Postgres => "postgres",
+        crate::models::DbEngine::Mysql => "mysql",
+        crate::models::DbEngine::Redis => "redis",
+        crate::models::DbEngine::Qdrant => "qdrant",
+        crate::models::DbEngine::Milvus => "milvus",
+        crate::models::DbEngine::Chroma => "chroma",
+    }
+}
+
+pub fn connection_binding(conn: &StoredConnection) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}",
+        conn.id.trim(),
+        engine_tag(&conn.engine),
+        conn.host.trim().to_ascii_lowercase(),
+        conn.port,
+        conn.username.trim(),
+        // Paths can identify different tenants even when only their case differs.
+        conn.base_url.trim().trim_end_matches('/'),
+    )
+}
+
+fn protect_secret(plain: &str, _binding: &str) -> Result<String, String> {
     if plain.is_empty() {
         return Ok(String::new());
     }
@@ -72,11 +97,13 @@ fn protect_secret(plain: &str, _id: &str) -> Result<String, String> {
         let script = r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$plain = [Console]::In.ReadToEnd()
-$bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
-$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v1")
+$raw = [Console]::In.ReadToEnd()
+$nl = $raw.IndexOf("`n")
+if ($nl -lt 0) { exit 1 }
+$binding = $raw.Substring(0, $nl)
+$b64 = $raw.Substring($nl + 1).Trim()
+$bytes = [Convert]::FromBase64String($b64)
+$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v2`n" + $binding)
 try {
   $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
   [Console]::Out.Write([Convert]::ToBase64String($enc))
@@ -84,6 +111,7 @@ try {
   if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
 }
 "#;
+        let payload = format!("{_binding}\n{}", crate::crypto::base64_encode(plain.as_bytes()));
         let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -92,7 +120,7 @@ try {
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("DPAPI 加密启动失败: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(plain.as_bytes());
+            let _ = stdin.write_all(payload.as_bytes());
         }
         let out = child
             .wait_with_output()
@@ -101,56 +129,38 @@ try {
             return Err("Windows DPAPI 加密凭证失败".to_string());
         }
         let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok(format!("dpapi2:{b64}"))
+        Ok(format!("dpapi3:{b64}"))
     }
     #[cfg(unix)]
     {
-        ae_credentials::Scope::Database(_id).save(plain)
+        ae_credentials::Scope::Database(_binding).save(plain)
     }
 }
 
-fn unprotect_secret(stored: &str, _id: &str) -> Result<String, String> {
+fn unprotect_secret(stored: &str, _binding: &str) -> Result<String, String> {
     if stored.is_empty() {
         return Ok(String::new());
     }
     #[cfg(target_os = "windows")]
-    if let Some((b64, use_entropy)) = stored
-        .strip_prefix("dpapi2:")
-        .map(|s| (s, true))
-        .or_else(|| stored.strip_prefix("dpapi:").map(|s| (s, false)))
-    {
-        let script = if use_entropy {
-            r#"
+    if let Some(b64) = stored.strip_prefix("dpapi3:") {
+        let script = r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$b64 = [Console]::In.ReadToEnd().Trim()
+$raw = [Console]::In.ReadToEnd()
+$nl = $raw.IndexOf("`n")
+if ($nl -lt 0) { exit 1 }
+$binding = $raw.Substring(0, $nl)
+$b64 = $raw.Substring($nl + 1).Trim()
 $enc = [Convert]::FromBase64String($b64)
-$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v1")
+$entropy = [Text.Encoding]::UTF8.GetBytes("trailterm-db/v2`n" + $binding)
 $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $entropy, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 try {
-  [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
+  [Console]::Out.Write([Convert]::ToBase64String($dec))
 } finally {
   if ($dec) { [Array]::Clear($dec, 0, $dec.Length) }
 }
-"#
-        } else {
-            r#"
-$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Security
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$b64 = [Console]::In.ReadToEnd().Trim()
-$enc = [Convert]::FromBase64String($b64)
-$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-try {
-  [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))
-} finally {
-  if ($dec) { [Array]::Clear($dec, 0, $dec.Length) }
-}
-"#
-        };
+"#;
+        let payload = format!("{_binding}\n{}", b64.trim());
         let mut cmd = Command::new(system_powershell()?);
         configure_hidden_command(&mut cmd);
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -159,21 +169,27 @@ try {
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("DPAPI 解密启动失败: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(b64.as_bytes());
+            let _ = stdin.write_all(payload.as_bytes());
         }
         let out = child
             .wait_with_output()
             .map_err(|e| format!("DPAPI 解密失败: {e}"))?;
         if !out.status.success() {
-            return Err("无法使用当前 Windows 账户解密已存密码".to_string());
+            return Err("无法使用当前 Windows 账户和连接目标解密已存密码".to_string());
         }
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        let out_b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let bytes = crate::crypto::base64_decode(&out_b64)?;
+        return String::from_utf8(bytes).map_err(|_| "已解密密码不是有效 UTF-8".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    if stored.starts_with("dpapi2:") || stored.starts_with("dpapi:") {
+        return Err("凭证格式已升级为目标绑定加密，请重新输入密码并保存".to_string());
     }
     #[cfg(windows)]
     { Err("不支持的凭证存储格式".to_string()) }
     #[cfg(unix)]
     {
-        ae_credentials::Scope::Database(_id).read(stored)
+        ae_credentials::Scope::Database(_binding).read(stored)
     }
 }
 
@@ -255,19 +271,24 @@ fn write_connections_atomic(path: &Path, items: &[StoredConnection]) -> Result<(
 }
 
 fn commit_connections(
-    path: &Path, items: &[StoredConnection], id: &str, old: Option<&str>, new: Option<&str>,
+    path: &Path,
+    items: &[StoredConnection],
+    old_binding: &str,
+    old: Option<&str>,
+    new_binding: &str,
+    new: Option<&str>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let scope = ae_credentials::Scope::Database(id);
         ae_credentials::commit_change(
-            (scope, old.unwrap_or_default()), (scope, new.unwrap_or_default()),
+            (ae_credentials::Scope::Database(old_binding), old.unwrap_or_default()),
+            (ae_credentials::Scope::Database(new_binding), new.unwrap_or_default()),
             || write_connections_atomic(path, items),
         )
     }
     #[cfg(windows)]
     {
-        let _ = (id, old, new);
+        let _ = (old_binding, old, new_binding, new);
         write_connections_atomic(path, items)
     }
 }
@@ -276,13 +297,29 @@ pub fn save_connection(req: SaveConnectionReq) -> Result<StoredConnection, Strin
     save_connection_at(&connections_path()?, req)
 }
 
+fn normalized_connection(id: String, req: &SaveConnectionReq) -> StoredConnection {
+    StoredConnection {
+        id,
+        name: req.name.trim().to_string(),
+        engine: req.engine.clone(),
+        host: req.host.trim().to_string(),
+        port: req.port,
+        username: req.username.trim().to_string(),
+        database: req.database.trim().to_string(),
+        file_path: req.file_path.trim().to_string(),
+        base_url: req.base_url.trim().trim_end_matches('/').to_string(),
+        read_only: req.read_only,
+        secret_enc: None,
+    }
+}
+
 fn save_connection_at(path: &Path, req: SaveConnectionReq) -> Result<StoredConnection, String> {
     if req.name.trim().is_empty() {
         return Err("连接名称不能为空".to_string());
     }
     let _guard = CONNECTIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut items = load_connections_at(path)?;
-    let id = req.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+    let id = req.id.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -294,38 +331,37 @@ fn save_connection_at(path: &Path, req: SaveConnectionReq) -> Result<StoredConne
             candidate
         }
     });
-    let prev_secret = items
-        .iter()
-        .find(|c| c.id == id)
-        .and_then(|c| c.secret_enc.clone());
-    let secret_enc = if req.clear_secret {
+    let mut rec = normalized_connection(id.clone(), &req);
+    let new_binding = connection_binding(&rec);
+    let prev = items.iter().find(|c| c.id == id);
+    let old_binding = prev.map(connection_binding).unwrap_or_else(|| new_binding.clone());
+    let prev_secret = prev.and_then(|c| c.secret_enc.clone());
+    let has_new_secret = req.secret.as_deref().is_some_and(|s| !s.is_empty());
+    if prev_secret.is_some() && !req.clear_secret && !has_new_secret && old_binding != new_binding {
+        return Err("修改连接目标（引擎、主机、端口、用户名或地址）时必须重新输入密码或勾选清除密码".to_string());
+    }
+    rec.secret_enc = if req.clear_secret {
         None
     } else if let Some(plain) = req.secret.as_deref()
         && !plain.is_empty()
     {
-        Some(protect_secret(plain, &id)?)
+        Some(protect_secret(plain, &new_binding)?)
     } else {
         prev_secret.clone()
-    };
-    let rec = StoredConnection {
-        id: id.clone(),
-        name: req.name.trim().to_string(),
-        engine: req.engine,
-        host: req.host.trim().to_string(),
-        port: req.port,
-        username: req.username.trim().to_string(),
-        database: req.database.trim().to_string(),
-        file_path: req.file_path.trim().to_string(),
-        base_url: req.base_url.trim().trim_end_matches('/').to_string(),
-        read_only: req.read_only,
-        secret_enc,
     };
     if let Some(slot) = items.iter_mut().find(|c| c.id == id) {
         *slot = rec.clone();
     } else {
         items.push(rec.clone());
     }
-    commit_connections(path, &items, &id, prev_secret.as_deref(), rec.secret_enc.as_deref())?;
+    commit_connections(
+        path,
+        &items,
+        &old_binding,
+        prev_secret.as_deref(),
+        &new_binding,
+        rec.secret_enc.as_deref(),
+    )?;
     Ok(rec)
 }
 
@@ -336,22 +372,64 @@ pub fn delete_connection(id: &str) -> Result<(), String> {
 fn delete_connection_at(path: &Path, id: &str) -> Result<(), String> {
     let _guard = CONNECTIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut items = load_connections_at(path)?;
-    let old = items.iter().find(|c| c.id == id).and_then(|c| c.secret_enc.clone());
+    let prev = items.iter().find(|c| c.id == id);
+    let old_binding = prev.map(connection_binding).unwrap_or_else(|| id.to_string());
+    let old_secret = prev.and_then(|c| c.secret_enc.clone());
     items.retain(|c| c.id != id);
-    commit_connections(path, &items, id, old.as_deref(), None)
+    commit_connections(path, &items, &old_binding, old_secret.as_deref(), &old_binding, None)
 }
 
 pub fn resolve_connection(id: &str) -> Result<(StoredConnection, String), String> {
-    let items = load_connections()?;
+    resolve_connection_at(&connections_path()?, id)
+}
+
+fn resolve_connection_at(path: &Path, id: &str) -> Result<(StoredConnection, String), String> {
+    let items = load_connections_at(path)?;
     let conn = items
         .into_iter()
         .find(|c| c.id == id)
         .ok_or_else(|| format!("未找到连接配置: {id}"))?;
+    let binding = connection_binding(&conn);
     let secret = match conn.secret_enc.as_deref() {
-        Some(enc) if !enc.is_empty() => unprotect_secret(enc, id)?,
+        Some(enc) if !enc.is_empty() => unprotect_secret(enc, &binding)?,
         _ => String::new(),
     };
     Ok((conn, secret))
+}
+
+pub fn resolve_connection_for_test(req: SaveConnectionReq) -> Result<(StoredConnection, String), String> {
+    resolve_connection_for_test_at(&connections_path()?, req)
+}
+
+fn resolve_connection_for_test_at(
+    path: &Path,
+    req: SaveConnectionReq,
+) -> Result<(StoredConnection, String), String> {
+    let id = req.id.clone().unwrap_or_default();
+    let candidate = normalized_connection(id.clone(), &req);
+    let secret = if !id.trim().is_empty()
+        && req.secret.as_deref().unwrap_or("").is_empty()
+        && !req.clear_secret
+    {
+        let items = load_connections_at(path)?;
+        let prev = items
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| format!("未找到连接配置: {id}"))?;
+        let prev_binding = connection_binding(&prev);
+        match prev.secret_enc.as_deref() {
+            Some(enc) if !enc.is_empty() => {
+                if prev_binding != connection_binding(&candidate) {
+                    return Err("连接目标已变更，测试连接前请重新输入密码".to_string());
+                }
+                unprotect_secret(enc, &prev_binding)?
+            }
+            _ => String::new(),
+        }
+    } else {
+        req.secret.unwrap_or_default()
+    };
+    Ok((candidate, secret))
 }
 
 fn strip_sql_comments_and_strings(sql: &str) -> String {
@@ -486,15 +564,127 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_storage_uses_entropy_bound_dpapi_and_rejects_plaintext_fallback() {
-        assert!(unprotect_secret("b64:c2VjcmV0", "test").is_err());
+    fn secret_storage_uses_target_bound_dpapi_and_rejects_legacy_or_plaintext_fallback() {
+        let base_conn: StoredConnection = serde_json::from_value(serde_json::json!({
+            "id": "conn-1",
+            "name": "Local PG",
+            "engine": "postgres",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "username": "app",
+            "baseUrl": "https://db.example/Tenant"
+        }))
+        .unwrap();
+        let binding = connection_binding(&base_conn);
+        assert!(unprotect_secret("b64:c2VjcmV0", &binding).is_err());
+        assert!(unprotect_secret("dpapi:AAAA", &binding).is_err());
+        assert!(unprotect_secret("dpapi2:AAAA", &binding).is_err());
         #[cfg(target_os = "windows")]
         {
-            let sealed = protect_secret("synthetic-db-pass-123", "test").unwrap();
-            assert!(sealed.starts_with("dpapi2:"));
-            assert!(!sealed.contains("synthetic-db-pass-123"));
-            assert_eq!(unprotect_secret(&sealed, "test").unwrap(), "synthetic-db-pass-123");
+            let secret = "synthetic-db-pass-\n123  ";
+            let sealed = protect_secret(secret, &binding).unwrap();
+            assert!(sealed.starts_with("dpapi3:"));
+            assert!(!sealed.contains("synthetic-db-pass"));
+            assert_eq!(unprotect_secret(&sealed, &binding).unwrap(), secret);
+
+            for mut tampered in [
+                base_conn.clone(),
+                base_conn.clone(),
+                base_conn.clone(),
+                base_conn.clone(),
+                base_conn.clone(),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, mut c)| {
+                match idx {
+                    0 => c.host = "evil.example".into(),
+                    1 => c.port = 5433,
+                    2 => c.username = "other".into(),
+                    3 => c.engine = crate::models::DbEngine::Mysql,
+                    _ => c.base_url = "https://db.example/tenant".into(),
+                }
+                c
+            }) {
+                assert!(unprotect_secret(&sealed, &connection_binding(&tampered)).is_err());
+                tampered.host = base_conn.host.clone();
+            }
         }
+    }
+
+    #[test]
+    fn target_change_requires_reentering_secret_on_save_and_test() {
+        let dir = std::env::temp_dir().join(format!(
+            "tt-db-bind-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("connections.json");
+        let saved: StoredConnection = serde_json::from_value(serde_json::json!({
+            "id": "conn-bind",
+            "name": "Primary",
+            "engine": "postgres",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "username": "app",
+            "database": "demo",
+            "baseUrl": "https://db.example/Tenant",
+            "readOnly": true,
+            "secretEnc": "dpapi3:placeholder-sealed-secret"
+        }))
+        .unwrap();
+        write_connections_atomic(&path, &[saved]).unwrap();
+
+        let make_req = |patch: serde_json::Value| -> SaveConnectionReq {
+            let mut base = serde_json::json!({
+                "id": "conn-bind",
+                "name": "Primary",
+                "engine": "postgres",
+                "host": "127.0.0.1",
+                "port": 5432,
+                "username": "app",
+                "database": "demo",
+                "baseUrl": "https://db.example/Tenant",
+                "readOnly": true
+            });
+            for (k, v) in patch.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            serde_json::from_value(base).unwrap()
+        };
+
+        // Metadata-only update preserves existing sealed secret.
+        let renamed = save_connection_at(
+            &path,
+            make_req(serde_json::json!({ "name": "Renamed", "database": "demo2", "readOnly": false })),
+        )
+        .unwrap();
+        assert_eq!(renamed.secret_enc.as_deref(), Some("dpapi3:placeholder-sealed-secret"));
+
+        // Changing any target field without a new secret is blocked for both save and test.
+        for patch in [
+            serde_json::json!({ "host": "evil.example" }),
+            serde_json::json!({ "port": 5433 }),
+            serde_json::json!({ "username": "other" }),
+            serde_json::json!({ "engine": "mysql" }),
+            serde_json::json!({ "baseUrl": "https://evil.example" }),
+            serde_json::json!({ "baseUrl": "https://db.example/tenant" }),
+        ] {
+            let save_error = save_connection_at(&path, make_req(patch.clone())).unwrap_err();
+            let test_error = resolve_connection_for_test_at(&path, make_req(patch.clone())).unwrap_err();
+            assert!(save_error.contains("修改连接目标"), "{patch}");
+            assert!(test_error.contains("连接目标已变更"), "{patch}");
+        }
+
+        // Explicitly clearing the secret allows changing the target.
+        let cleared = save_connection_at(
+            &path,
+            make_req(serde_json::json!({ "host": "other.local", "clearSecret": true })),
+        )
+        .unwrap();
+        assert!(cleared.secret_enc.is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -580,21 +770,26 @@ mod tests {
     #[ignore = "requires an unlocked native test keyring"]
     fn native_keyring_saved_connection_replaces_and_deletes_password() {
         let path = std::env::temp_dir().join(format!("tt-db-test-{}.json", std::process::id()));
-        let save = |secret: Option<&str>| {
-            let req = serde_json::from_value(serde_json::json!({
-                "id":"test", "name":"test", "engine":"postgres", "secret":secret
-            })).unwrap();
-            save_connection_at(&path, req).unwrap().secret_enc.unwrap()
+        let make_req = |host: &str, secret: Option<&str>| -> SaveConnectionReq {
+            serde_json::from_value(serde_json::json!({
+                "id":"test", "name":"test", "engine":"postgres", "host":host, "port":5432, "username":"app", "secret":secret
+            })).unwrap()
         };
-        let first = save(Some("synthetic-db-password"));
+        let first_conn = save_connection_at(&path, make_req("127.0.0.1", Some("synthetic-db-password"))).unwrap();
+        let binding = connection_binding(&first_conn);
+        let first = first_conn.secret_enc.clone().unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("synthetic-db-password"));
-        assert_eq!(save(None), first);
-        assert_eq!(unprotect_secret(&first, "test").unwrap(), "synthetic-db-password");
-        let second = save(Some("replacement"));
-        assert!(unprotect_secret(&first, "test").is_err());
-        assert_eq!(unprotect_secret(&second, "test").unwrap(), "replacement");
+        assert_eq!(save_connection_at(&path, make_req("127.0.0.1", None)).unwrap().secret_enc.unwrap(), first);
+        assert_eq!(unprotect_secret(&first, &binding).unwrap(), "synthetic-db-password");
+        let mut tampered = first_conn;
+        tampered.host = "evil.example".into();
+        assert!(unprotect_secret(&first, &connection_binding(&tampered)).is_err());
+        assert!(save_connection_at(&path, make_req("evil.example", None)).is_err());
+        let second = save_connection_at(&path, make_req("127.0.0.1", Some("replacement"))).unwrap().secret_enc.unwrap();
+        assert!(unprotect_secret(&first, &binding).is_err());
+        assert_eq!(unprotect_secret(&second, &binding).unwrap(), "replacement");
         delete_connection_at(&path, "test").unwrap();
-        assert!(unprotect_secret(&second, "test").is_err());
+        assert!(unprotect_secret(&second, &binding).is_err());
         fs::remove_file(path).unwrap();
     }
 }

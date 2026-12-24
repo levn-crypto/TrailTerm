@@ -26,6 +26,7 @@ export function SettingsPopover(props: {
 }) {
   const { locale, setLocale, t } = useI18n();
   const [aiCfg, setAiCfg] = useState<AiCommitConfigDto>({
+    mode: "cli",
     apiBaseUrl: "",
     model: "",
     cliPreference: "auto",
@@ -34,7 +35,8 @@ export function SettingsPopover(props: {
     hasApiKey: false,
     apiKeyHint: "",
   });
-  const [aiMode, setAiMode] = useState<"cli" | "api">("cli");
+  const aiMode = aiCfg.mode;
+  const [saving, setSaving] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [configState, setConfigState] = useState<"loading" | "ready" | "failed">("loading");
   const [saveFailed, setSaveFailed] = useState(false);
@@ -47,6 +49,7 @@ export function SettingsPopover(props: {
   useEffect(() => {
     if (!props.open) return;
     setSavedNotice(false);
+    setSaveFailed(false);
     setApiKeyInput("");
     let active = true;
     setConfigState("loading");
@@ -54,7 +57,6 @@ export function SettingsPopover(props: {
       if (!active) return;
       setAiCfg(config);
       setAgents(reg);
-      setAiMode(config.apiBaseUrl.trim() ? "api" : "cli");
       setConfigState("ready");
     }).catch(() => { if (active) setConfigState("failed"); });
     return () => { active = false; };
@@ -77,9 +79,9 @@ export function SettingsPopover(props: {
   }
 
   useEffect(() => {
-    if (!props.open) return;
+    if (!props.open || configState !== "ready" || aiMode !== "cli") return;
     void refreshCliModels(aiCfg.cliPreference);
-  }, [props.open, aiCfg.cliPreference]);
+  }, [props.open, configState, aiMode, aiCfg.cliPreference]);
 
   const activeEfforts = useMemo<string[]>(() => {
     if (cliReport && aiCfg.cliModel) {
@@ -96,25 +98,40 @@ export function SettingsPopover(props: {
 
   if (!props.open) return null;
 
+  function setAiMode(mode: AiCommitConfigDto["mode"]) {
+    setAiCfg((prev) => ({ ...prev, mode }));
+    setSavedNotice(false);
+    setSaveFailed(false);
+  }
+
   async function handleSaveAi(clearKey = false) {
+    if (saving) return;
+    setSaving(true);
     setSavedNotice(false);
     setSaveFailed(false);
     try {
       const next = await saveAiCommitConfig({
+        mode: aiMode,
         apiBaseUrl: aiCfg.apiBaseUrl,
-        apiKey: apiKeyInput.trim() || undefined,
+        apiKey: aiMode === "api" && !clearKey ? apiKeyInput.trim() || undefined : undefined,
         clearApiKey: clearKey,
         model: aiCfg.model,
         cliPreference: aiCfg.cliPreference,
         cliModel: aiCfg.cliPreference === "auto" ? "" : aiCfg.cliModel,
         cliEffort: aiCfg.cliEffort,
       });
-      setAiCfg(next);
+      setAiCfg((prev) => clearKey
+        ? { ...prev, hasApiKey: next.hasApiKey, apiKeyHint: next.apiKeyHint, migrationError: next.migrationError }
+        : next);
       setApiKeyInput("");
-      setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 1800);
+      if (!clearKey) {
+        setSavedNotice(true);
+        window.setTimeout(() => setSavedNotice(false), 1800);
+      }
     } catch {
       setSaveFailed(true);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -189,10 +206,10 @@ export function SettingsPopover(props: {
             <div className="ae-settings-row">
               <span style={{ fontWeight: 600, color: "var(--ink-0)" }}>{t("settings.aiCommitTitle")}</span>
               <div className="ae-seg compact">
-                <button type="button" className={`ae-seg-btn ${aiMode === "cli" ? "active" : ""}`} onClick={() => setAiMode("cli")}>
+                <button type="button" disabled={saving} aria-pressed={aiMode === "cli"} className={`ae-seg-btn ${aiMode === "cli" ? "active" : ""}`} onClick={() => setAiMode("cli")}>
                   {t("settings.aiModeCli")}
                 </button>
-                <button type="button" className={`ae-seg-btn ${aiMode === "api" ? "active" : ""}`} onClick={() => setAiMode("api")}>
+                <button type="button" disabled={saving} aria-pressed={aiMode === "api"} className={`ae-seg-btn ${aiMode === "api" ? "active" : ""}`} onClick={() => setAiMode("api")}>
                   {t("settings.aiModeApi")}
                 </button>
               </div>
@@ -205,9 +222,7 @@ export function SettingsPopover(props: {
             )}
             {aiMode === "cli" ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                {aiCfg.apiBaseUrl.trim() && (
-                  <div style={{ fontSize: 10.5, color: "var(--amber)" }}>{t("settings.aiApiActiveNote")}</div>
-                )}
+                <div style={{ fontSize: 10.5, color: "var(--ink-2)" }}>{t("settings.aiCliHint")}</div>
                 <div className="ae-settings-row">
                   <span className="ae-settings-sub">{t("settings.aiCliTool")}</span>
                   <select
@@ -319,7 +334,7 @@ export function SettingsPopover(props: {
                     placeholder={aiCfg.hasApiKey ? t("settings.aiKeySaved", { hint: aiCfg.apiKeyHint }) : t("settings.aiApiKey")}
                   />
                   {aiCfg.hasApiKey && (
-                    <button type="button" className="ae-btn" style={{ padding: "3px 7px", fontSize: 10.5 }} onClick={() => void handleSaveAi(true)}>
+                    <button type="button" disabled={saving} className="ae-btn" style={{ padding: "3px 7px", fontSize: 10.5 }} onClick={() => void handleSaveAi(true)}>
                       {t("settings.aiClearKey")}
                     </button>
                   )}
@@ -331,7 +346,9 @@ export function SettingsPopover(props: {
             <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, paddingTop: 2 }}>
               {saveFailed && <span role="alert" style={{ fontSize: 11, color: "var(--rose)" }}>{t("settings.aiSaveFailed")}</span>}
               {savedNotice && <span role="status" style={{ fontSize: 11, color: "var(--green)" }}>{t("settings.aiSaved")}</span>}
-              <button type="button" className="ae-btn primary" style={{ padding: "4px 12px", fontSize: 11.5 }} onClick={() => void handleSaveAi(false)}>
+              <button type="button" className="ae-btn primary" style={{ padding: "4px 12px", fontSize: 11.5 }}
+                disabled={saving || (aiMode === "api" && (!aiCfg.apiBaseUrl.trim() || !aiCfg.model.trim()))}
+                onClick={() => void handleSaveAi(false)}>
                 {t("settings.aiSave")}
               </button>
             </div>
