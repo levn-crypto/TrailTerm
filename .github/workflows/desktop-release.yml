@@ -175,7 +175,7 @@ jobs:
     name: Build macOS ARM64 (DMG)
     needs: resolve-version
     if: needs.resolve-version.outputs.run_macos == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
