@@ -146,7 +146,25 @@ PROXY_BIN="$RELEASE_DIR/ae-proxy"
 
 if [[ "$OS_KIND" == "macos" ]]; then
   APP_PROXY="$RELEASE_DIR/bundle/macos/TrailTerm.app/Contents/MacOS/ae-proxy"
-  [[ -f "$APP_PROXY" ]] || { echo "Missing bundled sidecar: $APP_PROXY" >&2; exit 1; }
+  if [[ -f "$APP_PROXY" ]]; then
+    echo "Verified bundled sidecar in .app: $APP_PROXY"
+  else
+    DMG_CHECK="$(find "$RELEASE_DIR/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' 2>/dev/null | sort | tail -n 1 || true)"
+    [[ -n "$DMG_CHECK" ]] || { echo "Missing .app and .dmg bundle under $RELEASE_DIR/bundle" >&2; exit 1; }
+    DMG_MNT="$(mktemp -d)"
+    hdiutil attach -nobrowse -readonly -mountpoint "$DMG_MNT" "$DMG_CHECK" >/dev/null
+    DMG_OK=0
+    if [[ -x "$DMG_MNT/TrailTerm.app/Contents/MacOS/TrailTerm" && -x "$DMG_MNT/TrailTerm.app/Contents/MacOS/ae-proxy" ]]; then
+      DMG_OK=1
+    fi
+    hdiutil detach "$DMG_MNT" -quiet || hdiutil detach "$DMG_MNT" -force -quiet || true
+    rmdir "$DMG_MNT" || true
+    if [[ "$DMG_OK" -ne 1 ]]; then
+      echo "Missing TrailTerm or ae-proxy sidecar inside $DMG_CHECK" >&2
+      exit 1
+    fi
+    echo "Verified bundled sidecar inside DMG: $DMG_CHECK"
+  fi
 fi
 
 if [[ "$SKIP_SMOKE" -eq 0 ]]; then
