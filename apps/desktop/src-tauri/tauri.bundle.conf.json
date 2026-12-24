@@ -22,6 +22,14 @@
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": true
       }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "section": "devel"
+      }
     }
   }
 }

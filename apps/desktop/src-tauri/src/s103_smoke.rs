@@ -46,7 +46,7 @@ impl ProxyClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        for key in ["SystemRoot", "TEMP", "TMP"] {
+        for key in ["SystemRoot", "TEMP", "TMP", "TMPDIR"] {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
             }
@@ -132,7 +132,10 @@ pub fn run_s1_03_smoke(repo_root: &Path, proxy_exe: &Path) -> Result<Value, Stri
         .unwrap_or_default()
         .as_millis();
     let run_id = format!("s1-03-run-{nonce}-{}", std::process::id());
-    let work = std::env::temp_dir().join(&run_id);
+    let temp_base = std::env::temp_dir()
+        .canonicalize()
+        .map_err(|e| format!("resolve temp_dir failed: {e}"))?;
+    let work = temp_base.join(&run_id);
     let ws_a = work.join("ws-alpha");
     let ws_b = work.join("ws-beta");
     copy_dir(&repo_root.join("tests/fixtures/python/minimal"), &ws_a)?;

@@ -11,7 +11,8 @@
     "test:unit": "node --experimental-strip-types --test tests/*.test.mjs",
     "verify": "npm run typecheck && npm run build && npm run test:unit",
     "tauri": "tauri",
-    "bundle:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release-windows.ps1"
+    "bundle:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release-windows.ps1",
+    "bundle:unix": "bash ../../scripts/release-unix.sh"
   },
   "dependencies": {
     "@codemirror/lang-python": "6.2.1",

@@ -18,13 +18,14 @@ $icons = 'apps/desktop/src-tauri/icons'
 $out = Join-Path 'reports' ('icon-' + [guid]::NewGuid())
 node apps/desktop/node_modules/@tauri-apps/cli/tauri.js icon "$icons/trailterm.svg" -o $out
 if ($LASTEXITCODE -ne 0) { throw 'Icon export failed' }
-foreach ($file in 'icon.png', 'icon.ico') {
+foreach ($file in 'icon.png', 'icon.ico', 'icon.icns') {
     Copy-Item -LiteralPath "$out/$file" -Destination "$icons/$file"
 }
 ```
 
-Only commit the SVG and the two desktop renditions alongside this note.
+Only commit the SVG and the three desktop renditions alongside this note.
 The PNG is 512 × 512 RGBA. The ICO includes 16, 24, 32, 48, 64 and 256 px.
-The [desktop configuration](../tauri.conf.json) uses both files. The
+The ICNS targets macOS app and DMG bundles.
+The [desktop configuration](../tauri.conf.json) uses all three files. The
 [web entry point](../../index.html) uses the PNG. Rebuild the frontend before
 bundling. Existing executables and installers retain the artwork they shipped with.

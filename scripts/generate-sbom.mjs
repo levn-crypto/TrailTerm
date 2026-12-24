@@ -94,6 +94,7 @@ const npmComponents = parseNpmLock(npmLock);
 
 const nativeResources = [
   { rel: "apps/desktop/src-tauri/icons/icon.ico", role: "app-icon-windows" },
+  { rel: "apps/desktop/src-tauri/icons/icon.icns", role: "app-icon-macos" },
   { rel: "apps/desktop/src-tauri/icons/icon.png", role: "app-icon-png" },
   ...["ssh", "jumpserver"].flatMap(plugin =>
     ["xterm.js", "xterm.css", "addon-fit.js"].map(file => ({
@@ -129,6 +130,7 @@ const sbom = {
       { name: "trailterm:npmLockSha256", value: sha256File(npmLock) },
       { name: "trailterm:bundledExternalClis", value: "none (DEV-25-07)" },
       { name: "trailterm:windowsPackagers", value: "Tauri 2.13.0 (NSIS + WiX 3.14 cached locally)" },
+      { name: "trailterm:unixPackagers", value: "Tauri 2.13.0 (macOS DMG; Linux deb + AppImage)" },
     ],
   },
   components,
