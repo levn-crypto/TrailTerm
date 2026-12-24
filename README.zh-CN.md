@@ -5,13 +5,13 @@
 
 <p align="center"><strong>本地优先的编程 Agent 终端工作台：运行、审查改动与交接任务</strong></p>
 
-[English](README.md) · [从源码构建](#从源码构建) · [五分钟体验](#五分钟体验一次代码审查) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
+[English](README.md) · [下载安装包](https://github.com/levn-crypto/TrailTerm/releases) · [核心特性](#核心特性) · [从源码构建](#从源码构建) · [五分钟体验](#五分钟体验一次代码审查) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
 
 在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
 **Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.1.0 · [MIT](LICENSE)**
 
-可在本地执行 `npm --prefix apps/desktop run bundle:windows` 生成 Windows NSIS/MSI 安装包，执行 `npm --prefix apps/desktop run bundle:unix` 生成 macOS ARM64（`.dmg`）或 Linux x64（`.deb`、`.AppImage`）安装包，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动构建三端草稿 Release（含统一 `SHA256SUMS.txt`、各平台许可声明 / `MPL-SOURCES` 与 CycloneDX SBOM）。所有产物均为**未签名、未公证**的测试构建（可能会触发 Windows SmartScreen 或 macOS Gatekeeper 提示；macOS/Linux 实机桌面交互仍待验证；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
+可前往 [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) 下载预编译安装包（**Windows x64** NSIS/MSI、**macOS ARM64** `.dmg`、**Linux x64** `.deb` / `.AppImage`）并对照 `SHA256SUMS.txt` 校验；也可在本地执行 `npm --prefix apps/desktop run bundle:windows` / `bundle:unix` 构建，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动生成三端草稿 Release（含各平台许可声明 / `MPL-SOURCES` 与 CycloneDX SBOM）。所有产物均为**未签名、未公证**的预览构建（可能会触发 Windows SmartScreen 或 macOS Gatekeeper 提示；macOS/Linux 实机桌面交互仍待验证；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
 
 ![TrailTerm 终端显示价格计算差异和两项通过的测试，右侧 Git 面板列出两个改动文件](.github/assets/terminal-review.png)
 
@@ -21,7 +21,7 @@
 
 | 任务 | 在 TrailTerm 中操作 |
 | --- | --- |
-| 核对 Agent 改了什么 | 在 PowerShell 中运行测试，在 Git 面板检查已暂存和未暂存的文件。 |
+| 核对 Agent 改了什么 | 在内置终端中运行测试，在 Git 面板检查已暂存和未暂存的文件。 |
 | 查看与分叉 Agent 会话 | 查看 **Codex、Claude Code、Pi、OpenCode（v2）和 AGY** 的本地历史会话；支持从指定轮次原生分叉到新终端（分叉后校验，失败自动降级交接包；AGY 采用预览确认的上下文交接）。工作区代码文件仍共享。 |
 | 只读预览与分区拖放 | 单击终端输出或 AI 记录中的文件路径（`file:line:col`、报错堆栈、Markdown 链接）进行只读文本/图片预览（内置本地卷、符号链接与敏感路径校验）。拖文件到任意活跃终端窗格（含分屏）直接插入转义路径，拖到顶部预览胶囊或非终端区域则打开/预览。 |
 | 安全移入回收站 | 在文件树右键通过确认弹窗移入系统回收站，校验工作区锁、目标类型及符号链接/联接点。 |
@@ -30,6 +30,23 @@
 | 交接未完成的工作 | 手动记录起点，核对期间改动，生成摘要并复制到下一次会话。 |
 
 [CLI 验证范围](CONTRIBUTING.md#cli-coverage) · [已知限制](KNOWN_LIMITATIONS.md#中文) · [参与开发](CONTRIBUTING.md) · [变更记录](CHANGELOG.md)
+
+## 核心特性
+
+### 5 种 Agent 会话查看与按轮原生分叉
+
+在统一弹窗中浏览本地历史会话，从指定轮次直接分叉到新终端窗格。分叉仅隔离对话上下文，工作区代码文件保持共享；无法验证时自动降级为可审阅的交接包。
+
+| Agent | 历史来源 | 方式 |
+| --- | --- | --- |
+| **Codex** | `~/.codex/sessions` JSONL | 原生 `thread/fork`（`lastTurnId`）+ 边界校验 |
+| **Claude Code** | `~/.claude/projects` JSONL（当前主分支） | 原生 `--fork-session --resume-session-at`（需匹配 `cwd`；跨未关联工作区提前提示） |
+| **Pi** | `~/.pi/agent/sessions` JSONL 会话树 | 开终端前预创建并校验 `createBranchedSession` |
+| **OpenCode（v2）** | 本地 SQLite（`session_v2` / 兼容 v1） | 原生 `opencode api session.fork`（`--session`） |
+| **AGY** | 本地 transcript | 预览确认后发送上下文交接（保留第 1 轮原始目标） |
+
+- **分区拖放与只读预览**：把文件拖进任意活跃终端窗格（含分屏）直接插入转义路径；拖到顶部预览胶囊或非终端区域则打开/预览文本或图片。终端输出与 AI 记录中的文件链接均校验本地卷、符号链接/联接点与敏感路径。
+- **安全回收站与原生系统凭据**：文件树删除使用原生确认框，校验工作区锁、目标类型并拒绝符号链接/联接点。保存的 API 密钥与数据库密码使用 **Windows DPAPI**、**macOS 钥匙串**或 **Linux Secret Service**（会话 D-Bus），拒绝明文降级。
 
 ## 从源码构建
 

@@ -5,13 +5,13 @@
 
 <p align="center"><strong>A local-first terminal workspace for coding agents and code review</strong></p>
 
-[简体中文](README.zh-CN.md) · [Build from source](#build-from-source) · [Five-minute demo](#try-a-change-in-five-minutes) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
+[简体中文](README.zh-CN.md) · [Download](https://github.com/levn-crypto/TrailTerm/releases) · [Highlights](#highlights) · [Build from source](#build-from-source) · [Five-minute demo](#try-a-change-in-five-minutes) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
 Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
 **Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.1.0 · [MIT](LICENSE)**
 
-Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bundle:windows`, macOS ARM64 (`.dmg`) or Linux x64 (`.deb`, `.AppImage`) bundles with `npm --prefix apps/desktop run bundle:unix`, or draft a multi-platform release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (with unified `SHA256SUMS.txt`, per-platform notices/`MPL-SOURCES`, and CycloneDX SBOM). All builds are **unsigned and unnotarized** preview candidates (expect Windows SmartScreen or macOS Gatekeeper warnings; interactive desktop sessions on macOS/Linux still need real-machine validation; default online plugin registry remains disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
+Download prebuilt installers from [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) (**Windows x64** NSIS/MSI, **macOS ARM64** `.dmg`, **Linux x64** `.deb` / `.AppImage`) and verify against `SHA256SUMS.txt`. You can also build locally with `npm --prefix apps/desktop run bundle:windows` or `bundle:unix`, or draft a multi-platform release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (includes per-platform notices/`MPL-SOURCES` and CycloneDX SBOM). All builds are **unsigned and unnotarized** preview candidates (expect Windows SmartScreen or macOS Gatekeeper warnings; interactive desktop sessions on macOS/Linux still need real-machine validation; default online plugin registry remains disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
 
 ![TrailTerm showing a Python pricing diff, two passing tests and two changed files in the Git panel](.github/assets/terminal-review.png)
 
@@ -21,7 +21,7 @@ Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bu
 
 | Task | Workflow |
 | --- | --- |
-| Check an agent's edits | Run tests in PowerShell and inspect staged and unstaged files in Git. |
+| Check an agent's edits | Run tests in the integrated terminal and inspect staged and unstaged files in Git. |
 | Inspect & fork agent sessions | Browse local history for **Codex, Claude Code, Pi, OpenCode (v2), and AGY**. Fork natively from a chosen turn into a new terminal session (verified with automatic handoff fallback; AGY uses preview-before-send context handoff). Code files remain shared. |
 | Preview files & drop paths | Click file paths (`file:line:col`, tracebacks, Markdown links) in terminal output or AI records for read-only text/image preview with local-volume, symlink, and sensitive-path guards. Drop files onto any live terminal pane (including splits) to insert escaped paths, or onto the top preview pill / non-terminal areas to open/preview. |
 | Move files safely to Recycle Bin | Delete workspace files or folders from the file tree via a confirmation dialog with workspace-lock, type, and symlink/junction checks. |
@@ -30,6 +30,23 @@ Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bu
 | Hand off unfinished work | Mark a starting point, review subsequent changes, then copy a summary into another session. |
 
 [CLI coverage](CONTRIBUTING.md#cli-coverage) · [Known limitations](KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
+
+## Highlights
+
+### Five-agent session history & native turn forking
+
+Open local history in one dialog and fork directly from a chosen turn into a new terminal pane. Forking isolates conversation context only — workspace code files stay shared. Unverified forks fall back automatically to a reviewable handoff packet.
+
+| Agent | Session source | Mode |
+| --- | --- | --- |
+| **Codex** | `~/.codex/sessions` JSONL | Native `thread/fork` (`lastTurnId`) with boundary verification |
+| **Claude Code** | `~/.claude/projects` JSONL (active branch) | Native `--fork-session --resume-session-at` (exact `cwd` required; unlinked cross-workspace UI hint) |
+| **Pi** | `~/.pi/agent/sessions` JSONL tree | Pre-PTY verified `createBranchedSession` |
+| **OpenCode (v2)** | Local SQLite (`session_v2` / v1 fallback) | Native `opencode api session.fork` (`--session`) |
+| **AGY** | Local transcript | Preview-before-send context handoff (preserves Turn #1 goal) |
+
+- **Zone-based drag-and-drop & read-only previews** — Drop files onto any live terminal pane (including splits) to insert escaped paths, or onto the top preview pill / non-terminal areas to preview text or images. Clickable links in terminal output and AI records enforce local-volume, symlink/junction, and sensitive-path checks.
+- **Safe Recycle Bin & OS-native credentials** — File-tree deletions use a confirmation dialog with workspace locks, target-type checks, and symlink/junction rejection. Saved API keys and DB passwords use **Windows DPAPI**, **macOS Keychain**, or **Linux Secret Service** over D-Bus with zero plaintext fallback.
 
 ## Build from source
 
