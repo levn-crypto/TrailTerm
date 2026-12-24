@@ -385,12 +385,14 @@ jobs:
       - name: Create draft GitHub Release (tags only)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           IS_PRE: ${{ needs.resolve-version.outputs.is_prerelease }}
         run: |
           NOTES="$(printf 'TrailTerm %s (Windows x64, macOS ARM64, Linux x64) - Unsigned preview release.\n\nVerify downloads against SHA256SUMS.txt or the per-platform checksums-*.txt files.\nInspect sbom.cdx.json, release-manifest-*.json, and THIRD-PARTY-NOTICES-*.txt for dependency and licensing details.\nNote: macOS and Linux builds are unsigned/unnotarized test candidates.\n' "$TAG")"
           GH_ARGS=(
             release create "$TAG"
+            --repo "$GH_REPO"
             --draft --verify-tag
             --title "TrailTerm ${TAG}"
             --notes "$NOTES"
