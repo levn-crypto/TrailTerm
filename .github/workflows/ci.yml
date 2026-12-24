@@ -127,14 +127,18 @@ jobs:
           rustc -vV
           cargo clippy --version
 
-      - name: Cache Cargo dependencies
+      - name: Cache Cargo registry and debug build artifacts
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+            target/debug/deps/
+            target/debug/build/
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-debug-1.95.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-debug-1.95.0-
 
       - name: Check all Rust targets
         id: clippy

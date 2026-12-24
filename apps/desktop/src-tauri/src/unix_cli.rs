@@ -23,9 +23,15 @@ fn search_dirs(path: &OsStr, home: Option<&Path>) -> Vec<PathBuf> {
             ".bun/bin",
             ".volta/bin",
             ".agy/bin",
+            ".local/share/pnpm",
+            ".local/share/mise/shims",
+            ".asdf/shims",
+            ".cargo/bin",
         ] {
             add(home.join(suffix));
         }
+        #[cfg(target_os = "macos")]
+        add(home.join("Library/pnpm"));
     }
     for dir in [
         "/opt/homebrew/bin",
@@ -91,6 +97,10 @@ mod tests {
         let path = env::join_paths([Path::new("."), Path::new(""), &first, &first]).unwrap();
         let dirs = search_dirs(&path, Some(&home));
         assert_eq!(dirs[..3], [first.clone(), local.clone(), npm.clone()]);
+        assert!(dirs.contains(&home.join(".local/share/pnpm")));
+        assert!(dirs.contains(&home.join(".cargo/bin")));
+        #[cfg(target_os = "macos")]
+        assert!(dirs.contains(&home.join("Library/pnpm")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         assert!(find_in("../other", &dirs).is_none());
         let shim = npm.join("shim");

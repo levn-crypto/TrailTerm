@@ -93,6 +93,10 @@ fn pi_dist() -> Option<PathBuf> {
     }
     if let Ok(h) = home() {
         bases.push(h.join(".npm-global/lib"));
+        #[cfg(target_os = "macos")]
+        bases.push(h.join("Library/pnpm/global/5"));
+        #[cfg(target_os = "linux")]
+        bases.push(h.join(".local/share/pnpm/global/5"));
     }
     if let Some(dir) = env::var_os("LOCALAPPDATA") {
         bases.push(PathBuf::from(dir).join("pnpm/global/5"));

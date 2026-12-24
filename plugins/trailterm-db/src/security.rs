@@ -6,7 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(any(windows, target_os = "macos"))]
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static CONNECTIONS_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let ba = a.as_bytes();
@@ -234,7 +239,12 @@ fn load_connections_at(path: &Path) -> Result<Vec<StoredConnection>, String> {
 
 fn write_connections_atomic(path: &Path, items: &[StoredConnection]) -> Result<(), String> {
     let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = path.with_extension(format!("json.{}.{ts}.{seq}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&tmp).map_err(|e| format!("创建连接配置失败: {e}"))?;
     let written = std::io::Write::write_all(&mut file, body.as_bytes()).and_then(|_| file.sync_all());
     drop(file);
@@ -270,13 +280,19 @@ fn save_connection_at(path: &Path, req: SaveConnectionReq) -> Result<StoredConne
     if req.name.trim().is_empty() {
         return Err("连接名称不能为空".to_string());
     }
+    let _guard = CONNECTIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut items = load_connections_at(path)?;
     let id = req.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        format!("conn-{ts}")
+        let candidate = format!("conn-{ts}");
+        if items.iter().any(|c| c.id == candidate) {
+            format!("{candidate}-{}", TEMP_SEQ.fetch_add(1, Ordering::Relaxed))
+        } else {
+            candidate
+        }
     });
     let prev_secret = items
         .iter()
@@ -318,6 +334,7 @@ pub fn delete_connection(id: &str) -> Result<(), String> {
 }
 
 fn delete_connection_at(path: &Path, id: &str) -> Result<(), String> {
+    let _guard = CONNECTIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut items = load_connections_at(path)?;
     let old = items.iter().find(|c| c.id == id).and_then(|c| c.secret_enc.clone());
     items.retain(|c| c.id != id);
@@ -478,6 +495,84 @@ mod tests {
             assert!(!sealed.contains("synthetic-db-pass-123"));
             assert_eq!(unprotect_secret(&sealed, "test").unwrap(), "synthetic-db-pass-123");
         }
+    }
+
+    #[test]
+    fn concurrent_saves_and_deletes_preserve_all_connections_and_leave_no_tmp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "tt-db-conc-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("connections.json");
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                let req: SaveConnectionReq = serde_json::from_value(serde_json::json!({
+                    "id": format!("c-{i}"),
+                    "name": format!("conn-{i}"),
+                    "engine": "sqlite",
+                    "filePath": format!("/tmp/db-{i}.sqlite"),
+                }))
+                .unwrap();
+                save_connection_at(&p, req).unwrap()
+            }));
+        }
+        let mut expected_ids = Vec::new();
+        for h in handles {
+            expected_ids.push(h.join().unwrap().id);
+        }
+        let mut auto_handles = Vec::new();
+        for i in 0..4 {
+            let p = path.clone();
+            auto_handles.push(std::thread::spawn(move || {
+                let req: SaveConnectionReq = serde_json::from_value(serde_json::json!({
+                    "name": format!("auto-{i}"),
+                    "engine": "sqlite",
+                    "filePath": format!("/tmp/auto-{i}.sqlite"),
+                }))
+                .unwrap();
+                save_connection_at(&p, req).unwrap()
+            }));
+        }
+        for h in auto_handles {
+            expected_ids.push(h.join().unwrap().id);
+        }
+
+        let loaded = load_connections_at(&path).unwrap();
+        assert_eq!(loaded.len(), expected_ids.len());
+        for id in &expected_ids {
+            assert!(loaded.iter().any(|c| &c.id == id), "missing {id}");
+        }
+
+        let mut del_handles = Vec::new();
+        for i in 0..4 {
+            let p = path.clone();
+            let id = format!("c-{i}");
+            del_handles.push(std::thread::spawn(move || delete_connection_at(&p, &id).unwrap()));
+        }
+        for h in del_handles {
+            h.join().unwrap();
+        }
+        let after = load_connections_at(&path).unwrap();
+        assert_eq!(after.len(), expected_ids.len() - 4);
+        for i in 0..4 {
+            assert!(!after.iter().any(|c| c.id == format!("c-{i}")));
+        }
+        for i in 4..8 {
+            assert!(after.iter().any(|c| c.id == format!("c-{i}")));
+        }
+
+        let leftover_tmp: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmp.is_empty(), "leftover tmp files: {leftover_tmp:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
