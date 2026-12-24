@@ -9,7 +9,7 @@
 
 在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
-**Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.2.0 · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.1.0 · [MIT](LICENSE)**
 
 可在本地执行 `npm --prefix apps/desktop run bundle:windows` 生成 Windows NSIS/MSI 安装包，执行 `npm --prefix apps/desktop run bundle:unix` 生成 macOS ARM64（`.dmg`）或 Linux x64（`.deb`、`.AppImage`）安装包，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动构建三端草稿 Release（含统一 `SHA256SUMS.txt`、各平台许可声明 / `MPL-SOURCES` 与 CycloneDX SBOM）。所有产物均为**未签名、未公证**的测试构建（可能会触发 Windows SmartScreen 或 macOS Gatekeeper 提示；macOS/Linux 实机桌面交互仍待验证；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
 

@@ -9,7 +9,7 @@
 
 Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
-**Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.2.0 · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.1.0 · [MIT](LICENSE)**
 
 Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bundle:windows`, macOS ARM64 (`.dmg`) or Linux x64 (`.deb`, `.AppImage`) bundles with `npm --prefix apps/desktop run bundle:unix`, or draft a multi-platform release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (with unified `SHA256SUMS.txt`, per-platform notices/`MPL-SOURCES`, and CycloneDX SBOM). All builds are **unsigned and unnotarized** preview candidates (expect Windows SmartScreen or macOS Gatekeeper warnings; interactive desktop sessions on macOS/Linux still need real-machine validation; default online plugin registry remains disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
 

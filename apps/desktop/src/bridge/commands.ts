@@ -100,7 +100,7 @@ export async function getAppInfo(): Promise<AppInfoDto> {
   }
   return {
     name: "TrailTerm (Browser Probe)",
-    version: "0.2.0",
+    version: "0.1.0",
     schemaVersion: 1,
     identitySchemeVersion: 2,
     capabilities: ["browser.webgl_probe", "browser.codemirror6", "browser.layout_worker"],
