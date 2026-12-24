@@ -3,15 +3,15 @@
 </p>
 <h1 align="center">TrailTerm</h1>
 
-<p align="center"><strong>A Windows terminal workspace for coding agents and code review</strong></p>
+<p align="center"><strong>A local-first terminal workspace for coding agents and code review</strong></p>
 
-[简体中文](README.zh-CN.md) · [Build from source](#build-on-windows) · [Five-minute demo](#try-a-change-in-five-minutes) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
+[简体中文](README.zh-CN.md) · [Build from source](#build-from-source) · [Five-minute demo](#try-a-change-in-five-minutes) · [Data and security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
 Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
-**Windows x64 · v0.2.0 preview · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.2.0 · [MIT](LICENSE)**
 
-Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bundle:windows`, or draft a release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (unsigned preview builds; default online plugin registry still disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
+Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bundle:windows`, macOS ARM64 (`.dmg`) or Linux x64 (`.deb`, `.AppImage`) bundles with `npm --prefix apps/desktop run bundle:unix`, or draft a multi-platform release via [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) on `v*` tags (with unified `SHA256SUMS.txt`, per-platform notices/`MPL-SOURCES`, and CycloneDX SBOM). All builds are **unsigned and unnotarized** preview candidates (expect Windows SmartScreen or macOS Gatekeeper warnings; interactive desktop sessions on macOS/Linux still need real-machine validation; default online plugin registry remains disabled). The [local Git demo](#try-a-change-in-five-minutes) needs no API key.
 
 ![TrailTerm showing a Python pricing diff, two passing tests and two changed files in the Git panel](.github/assets/terminal-review.png)
 
@@ -31,7 +31,9 @@ Build Windows NSIS/MSI installers locally with `npm --prefix apps/desktop run bu
 
 [CLI coverage](CONTRIBUTING.md#cli-coverage) · [Known limitations](KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 
-## Build on Windows
+## Build from source
+
+### Windows x64
 
 Start in the repository root in PowerShell. Install Git, PowerShell 7, Node.js 22.14 with npm, rustup with Rust 1.95.0 (MSVC), Visual Studio C++ Build Tools with Windows SDK, and WebView2 Runtime. The first build downloads dependencies. Run one command at a time and stop on errors.
 
@@ -46,6 +48,28 @@ cargo build --locked --release -p agent-editor-desktop --features tauri/custom-p
 ```
 
 Expect an `ae-proxy` health response with `ok` set to true. Keep both executables together. To package Windows NSIS/MSI installers with checksums, third-party notices, and a CycloneDX SBOM, run `npm --prefix apps/desktop run bundle:windows`. If a rebuild fails with access denied, close the instance using that output directory.
+
+### macOS ARM64 & Linux x64 (preview)
+
+Install Rust `1.95.0`, Node.js `22.14`, and Python `3.11+` (for `tomllib` in `scripts/third_party.py`). On Linux (Ubuntu 22.04+ recommended), also install the Tauri, AppImage, and Secret Service build packages:
+
+```bash
+sudo apt-get install -y --no-install-recommends \
+  build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev dbus-daemon gnome-keyring \
+  patchelf file libfuse2
+```
+
+From the repository root, fetch locked dependencies and bundle the native installer (`.dmg` on macOS ARM64; `.deb` and `.AppImage` on Linux x64):
+
+```bash
+cargo fetch --locked
+npm --prefix apps/desktop ci --ignore-scripts
+npm --prefix apps/desktop run bundle:unix
+```
+
+- **Credential storage**: API keys and database passwords require an unlocked **macOS Keychain** or **Linux Secret Service** (over the session D-Bus). Plaintext fallback is never used.
+- **Unsigned / unnotarized**: macOS and Linux bundles are currently unsigned test candidates without Apple notarization. macOS Gatekeeper will warn or block an unsigned `.app`/`.dmg` until explicitly allowed; see [known limitations](KNOWN_LIMITATIONS.md) for current platform caveats.
 
 ## Try a change in five minutes
 

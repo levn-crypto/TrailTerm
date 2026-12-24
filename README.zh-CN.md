@@ -3,15 +3,15 @@
 </p>
 <h1 align="center">TrailTerm</h1>
 
-<p align="center"><strong>在 Windows 终端里运行编程 Agent、审查改动、交接任务</strong></p>
+<p align="center"><strong>本地优先的编程 Agent 终端工作台：运行、审查改动与交接任务</strong></p>
 
 [English](README.md) · [从源码构建](#从源码构建) · [五分钟体验](#五分钟体验一次代码审查) · [数据与安全](SECURITY.md) · [路线图](ROADMAP.md)
 
 在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
-**Windows x64 · v0.2.0 预览版 · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.2.0 · [MIT](LICENSE)**
 
-可在本地执行 `npm --prefix apps/desktop run bundle:windows` 生成 Windows NSIS/MSI 安装包，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动构建草稿 Release（未签名预览构建；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
+可在本地执行 `npm --prefix apps/desktop run bundle:windows` 生成 Windows NSIS/MSI 安装包，执行 `npm --prefix apps/desktop run bundle:unix` 生成 macOS ARM64（`.dmg`）或 Linux x64（`.deb`、`.AppImage`）安装包，或通过 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) 在 `v*` 标签上自动构建三端草稿 Release（含统一 `SHA256SUMS.txt`、各平台许可声明 / `MPL-SOURCES` 与 CycloneDX SBOM）。所有产物均为**未签名、未公证**的测试构建（可能会触发 Windows SmartScreen 或 macOS Gatekeeper 提示；macOS/Linux 实机桌面交互仍待验证；默认在线插件源仍未启用）。[本地 Git 样例](#五分钟体验一次代码审查)无需 API 密钥。
 
 ![TrailTerm 终端显示价格计算差异和两项通过的测试，右侧 Git 面板列出两个改动文件](.github/assets/terminal-review.png)
 
@@ -33,6 +33,8 @@
 
 ## 从源码构建
 
+### Windows x64
+
 准备 Git、PowerShell 7、Node.js 22.14 和 npm、rustup 与 Rust 1.95.0 MSVC 工具链、Visual Studio C++ 生成工具及 Windows SDK、WebView2 Runtime。在仓库根目录用 PowerShell 逐条执行，任何一步出错先停下排查。首次构建需联网下载依赖。
 
 ```powershell
@@ -46,6 +48,28 @@ cargo build --locked --release -p agent-editor-desktop --features tauri/custom-p
 ```
 
 健康检查应返回组件 `ae-proxy` 和 `ok: true`。请将两个程序保留在同一目录。如需打包 NSIS/MSI 安装包、校验和、第三方声明与 CycloneDX SBOM，可执行 `npm --prefix apps/desktop run bundle:windows`。重新构建时若提示拒绝访问，先关闭占用该输出目录的实例。
+
+### macOS ARM64 与 Linux x64（预览）
+
+准备 Rust `1.95.0`、Node.js `22.14` 和 Python `3.11+`（`scripts/third_party.py` 需要标准库 `tomllib`）。Linux（建议 Ubuntu 22.04+）另需安装 Tauri、AppImage 与 Secret Service 构建依赖：
+
+```bash
+sudo apt-get install -y --no-install-recommends \
+  build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev dbus-daemon gnome-keyring \
+  patchelf file libfuse2
+```
+
+在仓库根目录下载锁定依赖并构建原生安装包（macOS ARM64 生成 `.dmg`；Linux x64 生成 `.deb` 和 `.AppImage`）：
+
+```bash
+cargo fetch --locked
+npm --prefix apps/desktop ci --ignore-scripts
+npm --prefix apps/desktop run bundle:unix
+```
+
+- **凭据存储**：保存 API 密钥或数据库密码前，需解锁 **macOS 钥匙串**或 **Linux Secret Service**（会话 D-Bus）；不会回退到明文存储。
+- **未签名与未公证**：macOS 与 Linux 构建产物目前均为未签名测试候选包，未经过 Apple 公证。首次在 macOS 打开未签名的 `.app`/`.dmg` 时会触发 Gatekeeper 提示或拦截；其他平台差异见[已知限制](KNOWN_LIMITATIONS.md#中文)。
 
 ## 五分钟体验一次代码审查
 

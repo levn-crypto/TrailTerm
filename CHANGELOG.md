@@ -6,7 +6,8 @@
 - Added read-only external/image file previews with local-volume, symlink/junction, and sensitive-path guards, clickable file links across terminal output and AI records, and zone-based file drag-and-drop (live terminal panes insert escaped paths; the top preview pill and non-terminal zones open/preview).
 - Replaced file-tree deletion prompts with a native Recycle Bin confirmation dialog enforcing workspace locks, target-type checks, and symlink/junction rejection.
 - Hardened AI CLI/curl validators, DB plugin XSS/CSP handling, plugin host checks, and workspace bounds.
-- Added `.github/workflows/desktop-release.yml` for `v*` tags to build unsigned Windows x64 NSIS/MSI draft releases with SHA-256 checksums, notices, and CycloneDX SBOM.
+- Added macOS ARM64 and Linux x64 native support: POSIX external file preview (`openat`/`O_NOFOLLOW`/`fstatfs` local-volume checks), shared `ae-credentials` crate (macOS Keychain and Linux Secret Service over session D-Bus with no plaintext fallback, plus serialized `trailterm-db` writes), unified Unix CLI discovery (`unix_cli` covering `PATH`, Homebrew, npm, pnpm, Volta, Bun, mise, asdf, and Cargo), and macOS/Ubuntu CI verification (`macos-15` and `ubuntu-latest`).
+- Added `.github/workflows/desktop-release.yml` and `scripts/release-unix.sh` for `v*` tags and manual dispatch to build unsigned, unnotarized draft releases across Windows x64 (NSIS/MSI), macOS ARM64 (`.dmg` with `icon.icns` and bundled `ae-proxy` sidecar check), and Linux x64 (`.deb`/`.AppImage`), including unified `SHA256SUMS.txt`, per-platform notices/`MPL-SOURCES`, `objc2`/`dlopen2` license supplements, and CycloneDX SBOM.
 
 ## Unreleased · Windows source preview
 

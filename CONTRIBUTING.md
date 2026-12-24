@@ -1,6 +1,6 @@
 # Contributing to TrailTerm
 
-Follow the [Windows build](README.md#build-on-windows) or [中文构建步骤](README.zh-CN.md#从源码构建). Work from the repository root. Use a short-lived branch and keep unrelated formatting out of the diff. Retain the internal `agent-editor-desktop`, `ae-core` and `ae-proxy` names for compatibility.
+Follow the [build steps](README.md#build-from-source) or [中文构建步骤](README.zh-CN.md#从源码构建). Work from the repository root. Use a short-lived branch and keep unrelated formatting out of the diff. Retain the internal `agent-editor-desktop`, `ae-core` and `ae-proxy` names for compatibility.
 
 ## Checks
 

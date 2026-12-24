@@ -18,7 +18,7 @@ The [Git exercise](README.md#try-a-change-in-five-minutes) needs no external AI 
 | Feature | What to review before use |
 | --- | --- |
 | Local workspace / 本地工作区 | 文件、Git 差异、语义索引和检查点在本机处理，可能包含源码。仅打开可信项目。保留旧版 agent-editor 配置路径，无需手工改名。 |
-| Session history / 历史 | 从用户目录下的 `.codex/sessions`、`.claude/projects`、`.gemini/antigravity/brain` 和 `.gemini/antigravity-cli/brain` 读取本机会话。预览和交接可能包含输入、输出或文件路径。 |
+| Session history / 历史 | 从用户目录下的 `.codex/sessions`、`.claude/projects`、`.pi/agent/sessions`、`.gemini/antigravity/brain`、`.gemini/antigravity-cli/brain` 以及 OpenCode 本地 SQLite 数据库（`$XDG_DATA_HOME/opencode/opencode.db`、`~/.local/share/opencode/opencode.db` 或 Windows `%LOCALAPPDATA%\opencode\opencode.db`）读取本机会话。预览、原生分叉和交接可能包含输入、输出或文件路径。 |
 | Terminal and MCP / 终端与语义工具 | 终端程序按本机权限运行。发送文本、提供语义查询结果或粘贴交接内容后，CLI 可能转发至其服务商。核对目标、账号及内容，勿假设终端仅在本地处理。 |
 | AI actions / AI 整理与提交信息 | 选择 API 方式会把相关提示、摘要或差异发往配置的模型端点。选择 CLI 方式由对应客户端处理。先检查服务地址和所选资料。 |
 | Quota / 额度 | Codex 读取本机会话，Claude 可读取 statusLine 缓存，agy 调用 `agy usage --json`，外部命令可能联网。估算不代表账户余额。 |
