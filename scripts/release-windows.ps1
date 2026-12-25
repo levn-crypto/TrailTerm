@@ -104,7 +104,7 @@ try {
     Invoke-Step "Tauri bundle Windows (NSIS + MSI, locked/offline)" {
         $tauriArgs = @("build", "--config", "src-tauri/tauri.bundle.conf.json", "--bundles", "nsis,msi")
         if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            $tauriArgs += @("--config", '{"bundle":{"createUpdaterArtifacts":true}}')
+            $tauriArgs += @("--config", "src-tauri/tauri.updater.conf.json")
         }
         $tauriArgs += @("--", "--locked", "--offline")
         & $TauriBin @tauriArgs

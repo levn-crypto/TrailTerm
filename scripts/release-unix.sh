@@ -138,7 +138,7 @@ TAURI_BIN="$DESKTOP_DIR/node_modules/.bin/tauri"
 echo "=== Tauri bundle ${PLATFORM_LABEL} (${BUNDLES}, locked/offline) ==="
 TAURI_EXTRA_CONFIG=()
 if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-  TAURI_EXTRA_CONFIG=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+  TAURI_EXTRA_CONFIG=(--config src-tauri/tauri.updater.conf.json)
 fi
 if [[ "$OS_KIND" == "linux" ]]; then
   NO_STRIP=true "$TAURI_BIN" build --config src-tauri/tauri.bundle.conf.json --bundles "$BUNDLES" "${TAURI_EXTRA_CONFIG[@]}" -- --locked --offline
