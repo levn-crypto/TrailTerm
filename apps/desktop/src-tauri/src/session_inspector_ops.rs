@@ -257,12 +257,12 @@ fn codex_vendor_candidates(base: &Path) -> [PathBuf; 2] {
 }
 
 #[cfg(unix)]
-fn codex_executable() -> Option<PathBuf> {
+pub(crate) fn codex_executable() -> Option<PathBuf> {
     crate::unix_cli::find("codex")
 }
 
 #[cfg(windows)]
-fn codex_executable() -> Option<PathBuf> {
+pub(crate) fn codex_executable() -> Option<PathBuf> {
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from)
         && let Some(found) = codex_vendor_candidates(&appdata.join("npm"))
             .into_iter()

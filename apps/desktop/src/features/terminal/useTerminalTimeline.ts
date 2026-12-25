@@ -218,7 +218,7 @@ export function useTerminalTimeline(
       setBindingResume(!!intent?.sessionId);
       return;
     }
-    if (!submission || !crypto.subtle || /^(?:codex|claude|agy)(?:\s|$)/i.test(submission)) return;
+    if (!submission || !crypto.subtle || /^(?:codex|claude|agy|pi|opencode)(?:\s|$)/i.test(submission)) return;
     const prefix = Array.from(normalizeSubmission(submission)).slice(0, 180).join("");
     if (Array.from(prefix).length < 2) return;
     const at = Date.now();

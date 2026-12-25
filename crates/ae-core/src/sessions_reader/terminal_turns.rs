@@ -2,7 +2,7 @@
 
 use super::{
     SessionPreview, SessionTurn, collect_jsonl_files_recursive, cwd_matches_workspace,
-    normalize_path_key, read_claude_jsonl, read_codex_jsonl, user_home,
+    extra_sessions, normalize_path_key, read_claude_jsonl, read_codex_jsonl, user_home,
 };
 use crate::search::has_sensitive_segment;
 use ae_domain::sha256::sha256_bytes;
@@ -26,10 +26,17 @@ pub struct SubmissionProof {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TerminalConversation {
-    provider: &'static str,
-    path: PathBuf,
-    allowed_root: PathBuf,
+pub enum TerminalConversation {
+    Jsonl {
+        provider: &'static str,
+        path: PathBuf,
+        allowed_root: PathBuf,
+    },
+    OpenCode {
+        db_path: PathBuf,
+        allowed_root: PathBuf,
+        session_id: String,
+    },
 }
 
 pub struct TerminalTurns {
@@ -39,28 +46,59 @@ pub struct TerminalTurns {
 }
 
 impl TerminalConversation {
+    fn provider(&self) -> &'static str {
+        match self {
+            Self::Jsonl { provider, .. } => provider,
+            Self::OpenCode { .. } => "opencode",
+        }
+    }
+
     pub fn revision(&self) -> Option<String> {
-        let path = self.path.canonicalize().ok()?;
-        if path != self.path
-            || !path.starts_with(&self.allowed_root)
-            || has_sensitive_segment(&path.to_string_lossy().replace('\\', "/"))
-        {
-            return None;
+        match self {
+            Self::Jsonl { path, allowed_root, .. } => {
+                let canon = path.canonicalize().ok()?;
+                if canon != *path
+                    || !canon.starts_with(allowed_root)
+                    || has_sensitive_segment(&canon.to_string_lossy().replace('\\', "/"))
+                {
+                    return None;
+                }
+                let meta = fs::metadata(&canon).ok()?;
+                if !meta.is_file() || meta.len() > MAX_TRANSCRIPT_BYTES {
+                    return None;
+                }
+                let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+                Some(format!("{}:{}", time.as_nanos(), meta.len()))
+            }
+            Self::OpenCode { db_path, allowed_root, session_id } => {
+                extra_sessions::opencode_session_key(&format!("opencode:{session_id}"))?;
+                let canon = db_path.canonicalize().ok()?;
+                if canon != *db_path
+                    || !canon.starts_with(allowed_root)
+                    || has_sensitive_segment(&canon.to_string_lossy().replace('\\', "/"))
+                {
+                    return None;
+                }
+                if !fs::metadata(&canon).ok()?.is_file() {
+                    return None;
+                }
+                extra_sessions::opencode_v2_session_revision(&canon, session_id)
+            }
         }
-        let meta = fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_TRANSCRIPT_BYTES {
-            return None;
-        }
-        let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(format!("{}:{}", time.as_nanos(), meta.len()))
     }
 
     pub fn read(&self, workspace_root: &Path) -> Option<TerminalTurns> {
         let revision = self.revision()?;
-        let preview = match self.provider {
-            "codex" => read_codex_jsonl(&self.path, true),
-            "claude" => read_claude_jsonl(&self.path, true),
-            _ => return None,
+        let preview = match self {
+            Self::Jsonl { provider, path, .. } => match *provider {
+                "codex" => read_codex_jsonl(path, true),
+                "claude" => read_claude_jsonl(path, true),
+                "pi" => extra_sessions::read_pi_jsonl(path, true),
+                _ => return None,
+            },
+            Self::OpenCode { db_path, session_id, .. } => {
+                extra_sessions::read_opencode_v2_session(db_path, session_id, true)?
+            }
         };
         let workspace = normalize_path_key(&workspace_root.to_string_lossy());
         if preview.summary.status != "ok"
@@ -139,7 +177,7 @@ impl TerminalTurns {
     pub fn to_json(&self) -> Value {
         json!({
             "kind": "updated",
-            "conversationId": format!("{}:{}", self.conversation.provider, self.preview.summary.session_id),
+            "conversationId": format!("{}:{}", self.conversation.provider(), self.preview.summary.session_id),
             "revision": self.revision,
             "turns": self.preview.turns.iter().map(|turn| json!({
                 "turnIndex": turn.turn_index,
@@ -221,15 +259,15 @@ fn resume_codex_turns_in(
         let Ok(path) = path.canonicalize() else {
             continue;
         };
-        let source = TerminalConversation {
+        let source = TerminalConversation::Jsonl {
             provider: "codex",
-            path,
+            path: path.clone(),
             allowed_root: allowed_root.clone(),
         };
-        if source.revision().is_none() || !codex_workspace_header(&source.path, &workspace) {
+        if source.revision().is_none() || !codex_workspace_header(&path, &workspace) {
             continue;
         }
-        let Ok(meta) = fs::metadata(&source.path) else {
+        let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
         if inspected >= MAX_RESUME_CANDIDATES || meta.len() > budget {
@@ -279,13 +317,14 @@ pub fn find_terminal_turns(
     proofs: &[SubmissionProof],
 ) -> Option<TerminalTurns> {
     let home = user_home()?;
-    find_terminal_turns_in(&home, workspace_root, proofs)
+    find_terminal_turns_in(&home, workspace_root, proofs, true)
 }
 
 fn find_terminal_turns_in(
     home: &Path,
     workspace_root: &Path,
     proofs: &[SubmissionProof],
+    include_env: bool,
 ) -> Option<TerminalTurns> {
     if proofs.is_empty() {
         return None;
@@ -296,7 +335,11 @@ fn find_terminal_turns_in(
         .as_secs()
         .saturating_sub(90);
     let mut found = None;
-    for (provider, dir) in [("codex", ".codex/sessions"), ("claude", ".claude/projects")] {
+    for (provider, dir) in [
+        ("codex", ".codex/sessions"),
+        ("claude", ".claude/projects"),
+        ("pi", ".pi/agent/sessions"),
+    ] {
         let Ok(allowed_root) = home.join(dir).canonicalize() else {
             continue;
         };
@@ -311,10 +354,47 @@ fn find_terminal_turns_in(
             let Ok(path) = path.canonicalize() else {
                 continue;
             };
-            let conversation = TerminalConversation {
+            let conversation = TerminalConversation::Jsonl {
                 provider,
                 path,
                 allowed_root: allowed_root.clone(),
+            };
+            if let Some(turns) = conversation.read(workspace_root)
+                && turns.matches(proofs)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(turns);
+            }
+        }
+    }
+    let workspace = normalize_path_key(&workspace_root.to_string_lossy());
+    let recent_ms = i64::try_from(recent).unwrap_or(0).saturating_mul(1000);
+    let mut seen_dbs = BTreeSet::new();
+    for candidate in extra_sessions::opencode_db_candidates_for_home(home, include_env) {
+        let Ok(canon_db) = candidate.canonicalize() else {
+            continue;
+        };
+        let Some(allowed_root) = canon_db.parent().and_then(|p| p.canonicalize().ok()) else {
+            continue;
+        };
+        if !canon_db.is_file()
+            || !canon_db.starts_with(&allowed_root)
+            || !seen_dbs.insert(canon_db.clone())
+        {
+            continue;
+        }
+        for session_id in extra_sessions::recent_opencode_v2_sessions(
+            &canon_db,
+            &workspace,
+            recent_ms,
+            MAX_CANDIDATES_PER_PROVIDER,
+        ) {
+            let conversation = TerminalConversation::OpenCode {
+                db_path: canon_db.clone(),
+                allowed_root: allowed_root.clone(),
+                session_id,
             };
             if let Some(turns) = conversation.read(workspace_root)
                 && turns.matches(proofs)
@@ -429,23 +509,23 @@ mod tests {
             before: "2026-12-11T21:03:20".into(),
         };
         let turns =
-            find_terminal_turns_in(&home, &workspace, std::slice::from_ref(&proof)).unwrap();
+            find_terminal_turns_in(&home, &workspace, std::slice::from_ref(&proof), false).unwrap();
         assert_eq!(turns.to_json()["turns"].as_array().unwrap().len(), 1);
         assert_eq!(
             turns.to_json()["turns"][0]["assistantReply"],
             "Verified, [REDACTED]"
         );
         assert!(
-            find_terminal_turns_in(&home, &home.join("other"), std::slice::from_ref(&proof))
+            find_terminal_turns_in(&home, &home.join("other"), std::slice::from_ref(&proof), false)
                 .is_none()
         );
         let stale = SubmissionProof {
             before: "2026-12-11T21:03:14".into(),
             ..proof.clone()
         };
-        assert!(find_terminal_turns_in(&home, &workspace, &[stale]).is_none());
+        assert!(find_terminal_turns_in(&home, &workspace, &[stale], false).is_none());
         fs::write(sessions.join("two.jsonl"), rows).unwrap();
-        assert!(find_terminal_turns_in(&home, &workspace, &[proof]).is_none());
+        assert!(find_terminal_turns_in(&home, &workspace, &[proof], false).is_none());
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -477,7 +557,7 @@ mod tests {
             after: "2026-12-11T21:03:14".into(),
             before: "2026-12-11T21:03:20".into(),
         };
-        let turns = find_terminal_turns_in(&home, &workspace, &[proof]).unwrap();
+        let turns = find_terminal_turns_in(&home, &workspace, &[proof], false).unwrap();
         assert_eq!(turns.to_json()["conversationId"], "claude:claude-fixture");
         let last = turns.preview.turns.last().unwrap();
         assert_eq!(last.turn_index, 165);
@@ -486,6 +566,108 @@ mod tests {
             Some("First finding\n\nFinal finding")
         );
         assert_eq!(turns.preview.turns.first().unwrap().turn_index, 6);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn pi_terminal_history_matches_active_branch_and_refuses_ambiguity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ae-pi-terminal-turns-{nonce}"));
+        let workspace = home.join("work");
+        let sessions = home.join(".pi/agent/sessions/project");
+        fs::create_dir_all(&sessions).unwrap();
+        let rows = [
+            json!({"type":"session","id":"pi-sess-1","cwd":workspace}),
+            json!({"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-11T21:03:15.250Z","message":{"role":"user","content":"Check Pi branch logic"}}),
+            json!({"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-11T21:03:16.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Abandoned reply"}]}}),
+            json!({"type":"message","id":"m3","parentId":"m1","timestamp":"2026-12-11T21:03:17.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Active reply, token=exampletoken1234"}]}}),
+        ]
+        .map(|row| row.to_string())
+        .join("\n");
+        fs::write(sessions.join("one.jsonl"), &rows).unwrap();
+        let proof = SubmissionProof {
+            digest: prompt_digest("Check Pi branch logic"),
+            after: "2026-12-11T21:03:14".into(),
+            before: "2026-12-11T21:03:20".into(),
+        };
+        let turns = find_terminal_turns_in(&home, &workspace, std::slice::from_ref(&proof), false).unwrap();
+        assert_eq!(turns.to_json()["conversationId"], "pi:pi-sess-1");
+        assert_eq!(turns.to_json()["turns"][0]["assistantReply"], "Active reply, [REDACTED]");
+        assert!(find_terminal_turns_in(&home, &home.join("other"), std::slice::from_ref(&proof), false).is_none());
+        fs::write(sessions.join("two.jsonl"), &rows).unwrap();
+        assert!(find_terminal_turns_in(&home, &workspace, &[proof], false).is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn opencode_v2_terminal_history_matches_tracks_revision_and_refuses_ambiguity() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ae-oc2-terminal-turns-{nonce}"));
+        let workspace = home.join("work");
+        let db_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join("opencode.db");
+        let now_ms = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+        let msg_ms = now_ms;
+        let msg_rfc = extra_sessions::unix_timestamp_to_rfc3339(msg_ms).unwrap();
+        let proof = SubmissionProof {
+            digest: prompt_digest("Inspect OpenCode v2 timeline"),
+            after: extra_sessions::unix_timestamp_to_rfc3339(msg_ms - 5_000).unwrap()[..19].to_owned(),
+            before: extra_sessions::unix_timestamp_to_rfc3339(msg_ms + 5_000).unwrap()[..19].to_owned(),
+        };
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2(id TEXT,directory TEXT,title TEXT,time_updated INTEGER,time_archived INTEGER);
+             CREATE TABLE session_message(id TEXT,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);
+             CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,data TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES('ses_live',?1,'Live task',?2,NULL),('ses_arch',?1,'Archived',?2,?2)",
+            (workspace.to_string_lossy().as_ref(), now_ms),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES('msg_u1','ses_live','user',1,?1,'{\"text\":\"Inspect OpenCode v2 timeline\"}'),('msg_a1','ses_live','assistant',2,?1,'{\"content\":[]}'),('msg_u2','ses_arch','user',1,?1,'{\"text\":\"Inspect OpenCode v2 timeline\"}')",
+            [msg_ms],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('msg_a1','ses_live',0,'text','{\"text\":\"Part reply, token=exampletoken1234\"}')",
+            [],
+        )
+        .unwrap();
+        let turns = find_terminal_turns_in(&home, &workspace, std::slice::from_ref(&proof), false).unwrap();
+        assert_eq!(turns.to_json()["conversationId"], "opencode:ses_live");
+        assert_eq!(turns.to_json()["turns"][0]["timestamp"], msg_rfc);
+        assert_eq!(turns.to_json()["turns"][0]["assistantReply"], "Part reply, [REDACTED]");
+        let rev_before = turns.conversation.revision().unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('msg_a1','ses_live',1,'text','{\"text\":\"More streamed text\"}')",
+            [],
+        )
+        .unwrap();
+        let rev_after = turns.conversation.revision().unwrap();
+        assert_ne!(rev_before, rev_after);
+        assert!(find_terminal_turns_in(&home, &home.join("other"), std::slice::from_ref(&proof), false).is_none());
+        conn.execute(
+            "INSERT INTO session_v2 VALUES('ses_dup',?1,'Dup',?2,NULL)",
+            (workspace.to_string_lossy().as_ref(), now_ms),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES('msg_u3','ses_dup','user',1,?1,'{\"text\":\"Inspect OpenCode v2 timeline\"}')",
+            [msg_ms],
+        )
+        .unwrap();
+        assert!(find_terminal_turns_in(&home, &workspace, &[proof], false).is_none());
+        drop(conn);
         fs::remove_dir_all(home).unwrap();
     }
 }

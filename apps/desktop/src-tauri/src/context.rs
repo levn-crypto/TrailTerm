@@ -9,8 +9,6 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 
-const CODEX_DIGEST: &str = "sha256:3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6";
-
 fn db(store: &SnapshotStore, method: &str, args: &[&str]) -> Result<Value, String> {
     let raw = store.context_operation(method, args).map_err(|e| e.to_envelope_json())?;
     serde_json::from_str(&raw).map_err(|_| "Invalid SQLite bridge reply".into())
@@ -69,8 +67,16 @@ impl Native {
         let mut cmd = Command::new(exe);
         cmd.current_dir(cwd).env_clear().args(["app-server", "--stdio"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        for key in ["SystemRoot","SystemDrive","WINDIR","USERPROFILE","APPDATA","LOCALAPPDATA","ProgramData","TEMP","TMP"] {
+        #[cfg(windows)]
+        for key in ["SystemRoot","SystemDrive","WINDIR","USERPROFILE","APPDATA","LOCALAPPDATA","ProgramData","TEMP","TMP","CODEX_HOME"] {
             if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+        }
+        #[cfg(unix)]
+        {
+            cmd.env("PATH", crate::unix_cli::child_path());
+            for key in ["HOME","USER","TMPDIR","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_CACHE_HOME","CODEX_HOME","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR"] {
+                if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+            }
         }
         for setting in ["model_provider=\"openai\"", "features.hooks=false", "hooks={}", "notify=[]",
             "features.shell_tool=false", "features.shell_snapshot=false", "features.apps=false",
@@ -170,11 +176,45 @@ fn enabled_extensions(config: &Value) -> Result<Vec<String>, String> {
     Ok(disabled)
 }
 
+fn parse_codex_sha256_pin(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let hex = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(
+            "Invalid TRAILTERM_CODEX_SHA256: expected 64 hex chars or sha256:<64 hex chars>".into(),
+        );
+    }
+    Ok(Some(format!("sha256:{}", hex.to_ascii_lowercase())))
+}
+
+fn verify_codex_binary(exe: &Path, expected_pin: Option<&str>) -> Result<PathBuf, String> {
+    let canon = exe
+        .canonicalize()
+        .map_err(|_| "Codex executable is unavailable".to_string())?;
+    if !canon.is_file() {
+        return Err("Codex executable is unavailable".into());
+    }
+    if let Some(pin) = expected_pin {
+        let digest = sha256_prefixed(&fs::read(&canon).map_err(|_| "Codex executable is unavailable")?);
+        if digest != pin {
+            return Err("Codex executable hash mismatch".into());
+        }
+    }
+    Ok(canon)
+}
+
 fn read_only_client(cwd: &Path) -> Result<Native, String> {
-    let exe = PathBuf::from(std::env::var_os("APPDATA").ok_or("Missing APPDATA")?)
-        .join(r"npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe");
-    let digest = sha256_prefixed(&fs::read(&exe).map_err(|_| "Admitted Codex binary is unavailable")?);
-    if digest != CODEX_DIGEST { return Err("Codex executable hash mismatch".into()); }
+    let exe = crate::session_inspector_ops::codex_executable()
+        .ok_or("Codex executable is unavailable")?;
+    let raw_pin = std::env::var("TRAILTERM_CODEX_SHA256").ok();
+    let expected_pin = parse_codex_sha256_pin(raw_pin.as_deref())?;
+    let exe = verify_codex_binary(&exe, expected_pin.as_deref())?;
     let mut client = Native::start(&exe, cwd, &[])?;
     let mut config = client.config()?;
     let disabled = enabled_extensions(&config)?;
@@ -320,4 +360,54 @@ pub async fn context_status(state: tauri::State<'_, HostState>, id: String, hash
         }
         Err(store(&state).err().unwrap_or_default())
     }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn parse_codex_sha256_pin_accepts_optional_valid_hashes_and_rejects_malformed() {
+        assert_eq!(parse_codex_sha256_pin(None).unwrap(), None);
+        assert_eq!(parse_codex_sha256_pin(Some("")).unwrap(), None);
+        assert_eq!(parse_codex_sha256_pin(Some("   ")).unwrap(), None);
+
+        let raw_hex = "0123456789ABCDEF".repeat(4);
+        let expected = format!("sha256:{}", raw_hex.to_ascii_lowercase());
+        assert_eq!(parse_codex_sha256_pin(Some(&raw_hex)).unwrap(), Some(expected.clone()));
+        assert_eq!(
+            parse_codex_sha256_pin(Some(&format!("sha256:{raw_hex}"))).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            parse_codex_sha256_pin(Some(&format!("  SHA256: {raw_hex}  "))).unwrap(),
+            Some(expected)
+        );
+
+        assert!(parse_codex_sha256_pin(Some("sha256:1234")).is_err());
+        assert!(parse_codex_sha256_pin(Some(&"g".repeat(64))).is_err());
+        assert!(parse_codex_sha256_pin(Some(&format!("md5:{}", "a".repeat(64)))).is_err());
+    }
+
+    #[test]
+    fn verify_codex_binary_checks_existence_and_optional_pin() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("ae-ctx-bin-{nonce}"));
+        fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("codex-mock.bin");
+        fs::write(&bin, b"mock-codex-binary").unwrap();
+        let good_pin = sha256_prefixed(b"mock-codex-binary");
+        let bad_pin = format!("sha256:{}", "0".repeat(64));
+
+        assert!(verify_codex_binary(&bin, None).is_ok());
+        assert!(verify_codex_binary(&bin, Some(&good_pin)).is_ok());
+        assert!(verify_codex_binary(&bin, Some(&bad_pin)).is_err());
+        assert!(verify_codex_binary(&dir.join("missing.bin"), None).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

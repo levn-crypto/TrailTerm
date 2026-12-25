@@ -1,7 +1,7 @@
 import type { IMarker, Terminal } from "@xterm/xterm";
 
 const MAX_DRAFT = 4096;
-const promptLeader = /^\s*(?:[│|]\s*)?[›❯>»]\s+/;
+const promptLeader = /^\s*(?:[│|┃]\s*)?[›❯>»]\s+/;
 const resumeCommand = /^(?:(?:"[^"]*codex(?:\.exe|\.cmd)?"|(?:[^\s]*[/\\])?codex(?:\.exe|\.cmd)?)\s+resume|\/resume)(?:\s+(.*))?$/i;
 const sessionUuid = /(?:^|\s)([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?=\s|$)/i;
 
