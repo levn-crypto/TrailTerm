@@ -1,0 +1,320 @@
+name: Publish Official Plugins (ZIP + Registry)
+
+on:
+  push:
+    tags:
+      - 'plugins-v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Draft release tag name (e.g. plugins-v0.1.0)'
+        required: true
+        default: 'plugins-v0.1.0'
+        type: string
+      create_draft_release:
+        description: 'Create a draft GitHub Release with all plugin ZIPs and plugins-registry.json'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-tag:
+    name: Resolve & Validate Plugin Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - name: Validate release tag and mode
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE: ${{ inputs.create_draft_release }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$REF_NAME"
+            SHOULD_RELEASE="true"
+          else
+            TAG="$INPUT_TAG"
+            SHOULD_RELEASE="$INPUT_RELEASE"
+          fi
+          if [[ ! "$TAG" =~ ^plugins-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid plugin release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Plugin tag: $TAG (should_release=$SHOULD_RELEASE)"
+
+  build-db:
+    name: Build ${{ matrix.asset }}
+    needs: resolve-tag
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: trailterm-db-windows-x64.zip
+            bin: target/release/trailterm-db.exe
+            is_win: true
+          - os: macos-15
+            asset: trailterm-db-macos-arm64.zip
+            bin: target/release/trailterm-db
+            is_win: false
+          - os: ubuntu-latest
+            asset: trailterm-db-linux-x64.zip
+            bin: target/release/trailterm-db
+            is_win: false
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install locked Rust toolchain (1.95.0)
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+
+      - name: Install Secret Service build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Set up Python 3.12 (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Test and build trailterm-db (release, locked)
+        shell: bash
+        run: |
+          cargo test -p trailterm-db --locked
+          cargo build -p trailterm-db --release --locked
+
+      - name: Collect third-party notices from locked dependencies
+        shell: bash
+        run: ${{ matrix.is_win && 'python' || 'python3' }} scripts/third_party.py trailterm-db dist-release
+
+      - name: Package zip and compute SHA-256 (Windows)
+        if: matrix.is_win
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $zip = "dist-release/${{ matrix.asset }}"
+          Compress-Archive -Path "LICENSE", "dist-release/THIRD-PARTY-NOTICES.txt", "plugins/trailterm-db/plugin.json", "${{ matrix.bin }}" -DestinationPath $zip -CompressionLevel Optimal
+          $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  ${{ matrix.asset }}" | Out-File -Encoding ascii "dist-release/${{ matrix.asset }}.sha256"
+
+      - name: Package zip and compute SHA-256 (Unix)
+        if: ${{ !matrix.is_win }}
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp LICENSE plugins/trailterm-db/plugin.json "${{ matrix.bin }}" dist-release/
+          chmod +x "dist-release/$(basename '${{ matrix.bin }}')"
+          (cd dist-release && zip -9 "${{ matrix.asset }}" LICENSE THIRD-PARTY-NOTICES.txt plugin.json "$(basename '${{ matrix.bin }}')")
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist-release && sha256sum "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          else
+            (cd dist-release && shasum -a 256 "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          fi
+
+      - name: Verify trailterm-db ZIP
+        shell: bash
+        run: ${{ matrix.is_win && 'python' || 'python3' }} -B scripts/plugin_release.py trailterm-db "${{ matrix.asset }}"
+
+      - name: Upload trailterm-db artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-${{ matrix.asset }}
+          path: |
+            dist-release/${{ matrix.asset }}
+            dist-release/${{ matrix.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  build-ssh:
+    name: Build trailterm-ssh-windows-x64.zip
+    needs: resolve-tag
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install locked Rust toolchain (1.95.0)
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --component clippy --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+
+      - name: Test, clippy, and build trailterm-ssh (release, locked)
+        shell: bash
+        run: |
+          cargo test --manifest-path plugins/trailterm-ssh/Cargo.toml --locked
+          cargo clippy --manifest-path plugins/trailterm-ssh/Cargo.toml --all-targets --locked -- -D warnings
+          cargo build --manifest-path plugins/trailterm-ssh/Cargo.toml --release --locked
+
+      - name: Collect third-party notices from locked dependencies
+        shell: bash
+        run: python scripts/third_party.py trailterm-ssh dist-release
+
+      - name: Package zip and compute SHA-256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $zip = "dist-release/trailterm-ssh-windows-x64.zip"
+          Compress-Archive -Path "LICENSE", "dist-release/THIRD-PARTY-NOTICES.txt", "plugins/trailterm-ssh/plugin.json", "plugins/trailterm-ssh/target/release/trailterm-ssh.exe", "plugins/shared/xterm-LICENSE.txt", "plugins/shared/addon-fit-LICENSE.txt" -DestinationPath $zip -CompressionLevel Optimal
+          $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  trailterm-ssh-windows-x64.zip" | Out-File -Encoding ascii "dist-release/trailterm-ssh-windows-x64.zip.sha256"
+
+      - name: Verify trailterm-ssh ZIP
+        shell: bash
+        run: python -B scripts/plugin_release.py trailterm-ssh "trailterm-ssh-windows-x64.zip"
+
+      - name: Upload trailterm-ssh artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-trailterm-ssh-windows-x64.zip
+          path: |
+            dist-release/trailterm-ssh-windows-x64.zip
+            dist-release/trailterm-ssh-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  build-jumpserver:
+    name: Build trailterm-jumpserver-windows-x64.zip
+    needs: resolve-tag
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install locked Rust toolchain (1.95.0)
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --component clippy --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+
+      - name: Test, clippy, and build trailterm-jumpserver (release, locked)
+        shell: bash
+        run: |
+          cargo test --manifest-path plugins/trailterm-jumpserver/Cargo.toml --locked
+          cargo clippy --manifest-path plugins/trailterm-jumpserver/Cargo.toml --all-targets --locked -- -D warnings
+          cargo build --manifest-path plugins/trailterm-jumpserver/Cargo.toml --release --locked
+
+      - name: Collect third-party notices from locked dependencies
+        shell: bash
+        run: python scripts/third_party.py trailterm-jumpserver dist-release
+
+      - name: Package zip and compute SHA-256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $zip = "dist-release/trailterm-jumpserver-windows-x64.zip"
+          Compress-Archive -Path "LICENSE", "dist-release/THIRD-PARTY-NOTICES.txt", "plugins/trailterm-jumpserver/plugin.json", "plugins/trailterm-jumpserver/target/release/trailterm-jumpserver.exe", "plugins/shared/xterm-LICENSE.txt", "plugins/shared/addon-fit-LICENSE.txt" -DestinationPath $zip -CompressionLevel Optimal
+          $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  trailterm-jumpserver-windows-x64.zip" | Out-File -Encoding ascii "dist-release/trailterm-jumpserver-windows-x64.zip.sha256"
+
+      - name: Verify trailterm-jumpserver ZIP
+        shell: bash
+        run: python -B scripts/plugin_release.py trailterm-jumpserver "trailterm-jumpserver-windows-x64.zip"
+
+      - name: Upload trailterm-jumpserver artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-trailterm-jumpserver-windows-x64.zip
+          path: |
+            dist-release/trailterm-jumpserver-windows-x64.zip
+            dist-release/trailterm-jumpserver-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-plugins-draft:
+    name: Build Registry & Create Draft Release
+    needs: [resolve-tag, build-db, build-ssh, build-jumpserver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download plugin artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: downloaded
+
+      - name: Verify ZIP checksums, build plugins-registry.json, and generate SHA256SUMS.txt
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          find downloaded -type f \( -name '*.zip' -o -name '*.zip.sha256' \) -exec cp -f {} release-assets/ \;
+          (cd release-assets && for f in *.zip.sha256; do sha256sum -c "$f"; done)
+          python3 -B scripts/build_plugin_registry.py \
+            --assets-dir release-assets \
+            --repo "$GH_REPO" \
+            --tag "$TAG" \
+            --output release-assets/plugins-registry.json
+          (cd release-assets && LC_ALL=C sha256sum *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          ls -la release-assets
+          cat release-assets/plugins-registry.json
+
+      - name: Upload assembled plugin release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugins-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create draft GitHub Release
+        if: needs.resolve-tag.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Delete the old draft or bump the release tag." >&2
+            exit 1
+          fi
+          REG_URL="https://github.com/$GH_REPO/releases/download/$TAG/plugins-registry.json"
+          NOTES="$(printf 'TrailTerm official plugins `%s` (unsigned local sidecar packages).\n\n- `trailterm-db`: Windows x64, macOS ARM64, Linux x64\n- `trailterm-ssh`: Windows x64\n- `trailterm-jumpserver`: Windows x64\n\n### Install\n1. **Local ZIP**: download the archive for your platform and click **Import local package (.zip)** in TrailTerm Plugin Manager.\n2. **Plugin Market URL**: `%s`\n\nVerify downloads against `SHA256SUMS.txt` or each `*.zip.sha256` file.\n' "$TAG" "$REG_URL")"
+          gh release create "$TAG" \
+            --repo "$GH_REPO" \
+            --target "$GITHUB_SHA" \
+            --draft \
+            --title "TrailTerm Plugins $TAG" \
+            --notes "$NOTES" \
+            release-assets/*

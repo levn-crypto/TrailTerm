@@ -19,7 +19,7 @@ jobs:
             asset: trailterm-db-windows-x64.zip
             bin: target/release/trailterm-db.exe
             is_win: true
-          - os: macos-latest
+          - os: macos-15
             asset: trailterm-db-macos-arm64.zip
             bin: target/release/trailterm-db
             is_win: false
@@ -87,3 +87,13 @@ jobs:
         shell: bash
         run: |
           ${{ matrix.is_win && 'python' || 'python3' }} -B scripts/plugin_release.py trailterm-db "${{ matrix.asset }}"
+
+      - name: Upload plugin package artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-${{ matrix.asset }}
+          path: |
+            dist-release/${{ matrix.asset }}
+            dist-release/${{ matrix.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7

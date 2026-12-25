@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import build_plugin_registry as registry
 import plugin_release as release
 
 
@@ -182,3 +183,68 @@ class ReleaseTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.publish(corrupt)
+
+
+class RegistryTests(unittest.TestCase):
+    def _write_pkg(self, assets_dir: Path, name: str, payload: bytes = b"zip-bytes", sha_override: str | None = None):
+        zip_path = assets_dir / name
+        zip_path.write_bytes(payload)
+        digest = sha_override if sha_override is not None else hashlib.sha256(payload).hexdigest()
+        Path(f"{zip_path}.sha256").write_text(f"{digest}  {name}\n", "ascii")
+        return digest
+
+    def _write_all_default_pkgs(self, assets_dir: Path) -> dict[str, str]:
+        names = [
+            "trailterm-db-windows-x64.zip",
+            "trailterm-db-macos-arm64.zip",
+            "trailterm-db-linux-x64.zip",
+            "trailterm-ssh-windows-x64.zip",
+            "trailterm-jumpserver-windows-x64.zip",
+        ]
+        return {name: self._write_pkg(assets_dir, name, name.encode("ascii")) for name in names}
+
+    def test_build_registry_produces_expected_schema_urls_and_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            digests = self._write_all_default_pkgs(assets_dir)
+            doc = registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+            self.assertEqual(doc["version"], 1)
+            by_id = {item["id"]: item for item in doc["plugins"]}
+            self.assertEqual(sorted(by_id), sorted(registry.OFFICIAL_PLUGINS))
+            self.assertEqual(sorted(by_id["trailterm-db"]["packages"]), ["linux", "macos", "windows"])
+            self.assertEqual(sorted(by_id["trailterm-ssh"]["packages"]), ["windows"])
+            self.assertEqual(sorted(by_id["trailterm-jumpserver"]["packages"]), ["windows"])
+            self.assertEqual(by_id["trailterm-db"]["workspaceAccess"], "none")
+            self.assertEqual(
+                by_id["trailterm-db"]["packages"]["windows"],
+                {
+                    "url": "https://github.com/levn-crypto/TrailTerm/releases/download/plugins-v0.1.0/trailterm-db-windows-x64.zip",
+                    "sha256": digests["trailterm-db-windows-x64.zip"],
+                },
+            )
+
+    def test_build_registry_rejects_missing_corrupt_duplicate_and_unsupported_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "No release packages"):
+                registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+
+            self._write_all_default_pkgs(assets_dir)
+            Path(assets_dir, "trailterm-db-linux-x64.zip.sha256").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing checksum"):
+                registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+
+            self._write_pkg(assets_dir, "trailterm-db-linux-x64.zip", b"linux", sha_override="0" * 64)
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+
+            self._write_pkg(assets_dir, "trailterm-db-linux-x64.zip", b"linux")
+            self._write_pkg(assets_dir, "trailterm-db-linux-arm64.zip", b"linux-arm")
+            with self.assertRaisesRegex(ValueError, "Duplicate package"):
+                registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+
+            Path(assets_dir, "trailterm-db-linux-arm64.zip").unlink()
+            Path(assets_dir, "trailterm-db-linux-arm64.zip.sha256").unlink()
+            self._write_pkg(assets_dir, "trailterm-ssh-linux-x64.zip", b"ssh-linux")
+            with self.assertRaisesRegex(ValueError, "Unsupported platform"):
+                registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
