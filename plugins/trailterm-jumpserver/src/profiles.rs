@@ -197,6 +197,14 @@ fn save_atomic(dir: &Path, items: &[StoredProfile]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("write temp: {e}"));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("chmod temp: {e}"));
+        }
+    }
     if let Err(e) = fs::rename(&tmp, store_path(dir)) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("commit store: {e}"));
@@ -241,14 +249,17 @@ pub fn save_profile(dir: &Path, req: SaveProfileReq) -> Result<ProfileSummary, S
         .is_some_and(|old| old.base_url == norm_url && old.access_key_id == ak_id);
     let binding = binding_key(&id, &norm_url, &ak_id);
 
-    let sealed_secret = if req.keep_secret && same_binding {
-        existing.as_ref().unwrap().sealed_secret.clone()
+    let old_secret = existing
+        .as_ref()
+        .map(|o| (o.sealed_secret.clone(), binding_key(&o.id, &o.base_url, &o.access_key_id)));
+    let (sealed_secret, newly_allocated) = if req.keep_secret && same_binding {
+        (existing.as_ref().unwrap().sealed_secret.clone(), false)
     } else {
         let secret = req.access_key_secret.unwrap_or_default();
         if secret.trim().is_empty() {
             return Err("AccessKey Secret 不能为空".to_string());
         }
-        vault::dpapi_protect(secret.trim(), &binding)?
+        (vault::dpapi_protect(secret.trim(), &binding)?, true)
     };
     let pinned_cert = existing
         .as_ref()
@@ -261,7 +272,7 @@ pub fn save_profile(dir: &Path, req: SaveProfileReq) -> Result<ProfileSummary, S
         base_url: norm_url,
         access_key_id: ak_id,
         org_id,
-        sealed_secret,
+        sealed_secret: sealed_secret.clone(),
         pinned_cert_sha256: pinned_cert,
     };
     let summary = ProfileSummary::from(&stored);
@@ -270,7 +281,18 @@ pub fn save_profile(dir: &Path, req: SaveProfileReq) -> Result<ProfileSummary, S
     } else {
         list.push(stored);
     }
-    save_atomic(dir, &list)?;
+    if let Err(err) = save_atomic(dir, &list) {
+        if newly_allocated {
+            vault::delete_secret(&sealed_secret, &binding);
+        }
+        return Err(err);
+    }
+    if let Some((prev_secret, prev_binding)) = old_secret
+        && !prev_secret.is_empty()
+        && prev_secret != sealed_secret
+    {
+        vault::delete_secret(&prev_secret, &prev_binding);
+    }
     Ok(summary)
 }
 
@@ -286,12 +308,16 @@ pub fn set_cert_pin(dir: &Path, id: &str, sha256_hex: Option<String>) -> Result<
 
 pub fn delete_profile(dir: &Path, id: &str) -> Result<bool, String> {
     let mut list = load_profiles(dir)?;
-    let before = list.len();
-    list.retain(|p| p.id != id);
-    if list.len() == before {
+    let removed = list.iter().find(|p| p.id == id).cloned();
+    let Some(removed) = removed else {
         return Ok(false);
-    }
+    };
+    list.retain(|p| p.id != id);
     save_atomic(dir, &list)?;
+    if !removed.sealed_secret.is_empty() {
+        let old_binding = binding_key(&removed.id, &removed.base_url, &removed.access_key_id);
+        vault::delete_secret(&removed.sealed_secret, &old_binding);
+    }
     Ok(true)
 }
 
@@ -306,7 +332,7 @@ pub fn resolve_profile(dir: &Path, id: &str) -> Result<ResolvedProfile, String> 
     }
     let binding = binding_key(&profile.id, &profile.base_url, &profile.access_key_id);
     let secret = vault::dpapi_unprotect(&profile.sealed_secret, &binding)
-        .map_err(|_| "DPAPI 解密失败，请重新保存 AccessKey Secret".to_string())?;
+        .map_err(|_| "凭据解密失败，请重新保存 AccessKey Secret".to_string())?;
     Ok(ResolvedProfile {
         profile,
         access_key_secret: secret,

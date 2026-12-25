@@ -134,6 +134,14 @@ fn save_hosts_atomic(data_dir: &Path, hosts: &[StoredHost]) -> Result<(), String
         let _ = fs::remove_file(&tmp);
         return Err(format!("write temp hosts: {e}"));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("chmod temp hosts: {e}"));
+        }
+    }
     if let Err(e) = fs::rename(&tmp, store_path(data_dir)) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("commit hosts: {e}"));
@@ -185,28 +193,29 @@ pub fn save_host(data_dir: &Path, req: SaveHostReq) -> Result<HostSummary, Strin
             && old.auth_method == req.auth_method
     });
 
-    let (sealed_secret, key_name) = if req.clear_secret {
-        (String::new(), None)
+    let old_secret = existing.as_ref().map(|o| (o.sealed_secret.clone(), binding_key(&o.id, &o.host, o.port, &o.username, &o.auth_method)));
+    let (sealed_secret, key_name, newly_allocated) = if req.clear_secret {
+        (String::new(), None, false)
     } else if req.keep_secret && same_binding {
         let old = existing.as_ref().unwrap();
-        (old.sealed_secret.clone(), old.key_name.clone())
+        (old.sealed_secret.clone(), old.key_name.clone(), false)
     } else if req.auth_method == "password" {
         let pw = req.password.unwrap_or_default();
         if pw.is_empty() {
-            (String::new(), None)
+            (String::new(), None, false)
         } else {
             let payload = vault::pack_secret(&pw, &[]);
-            (vault::dpapi_protect(&payload, &binding)?, None)
+            (vault::dpapi_protect(&payload, &binding)?, None, true)
         }
     } else {
         let pem = req.private_key_pem.unwrap_or_default();
         let pass = req.password.unwrap_or_default();
         if pem.trim().is_empty() {
-            (String::new(), None)
+            (String::new(), None, false)
         } else {
             let payload = vault::pack_secret(&pass, pem.as_bytes());
             let sealed = vault::dpapi_protect(&payload, &binding)?;
-            (sealed, req.key_name.or_else(|| Some("private.key".to_string())))
+            (sealed, req.key_name.or_else(|| Some("private.key".to_string())), true)
         }
     };
 
@@ -218,7 +227,7 @@ pub fn save_host(data_dir: &Path, req: SaveHostReq) -> Result<HostSummary, Strin
         username,
         auth_method: req.auth_method,
         key_name,
-        sealed_secret,
+        sealed_secret: sealed_secret.clone(),
     };
     let summary = HostSummary::from(&item);
     if let Some(slot) = hosts.iter_mut().find(|h| h.id == id) {
@@ -226,18 +235,33 @@ pub fn save_host(data_dir: &Path, req: SaveHostReq) -> Result<HostSummary, Strin
     } else {
         hosts.push(item);
     }
-    save_hosts_atomic(data_dir, &hosts)?;
+    if let Err(err) = save_hosts_atomic(data_dir, &hosts) {
+        if newly_allocated {
+            vault::delete_secret(&sealed_secret, &binding);
+        }
+        return Err(err);
+    }
+    if let Some((prev_secret, prev_binding)) = old_secret
+        && !prev_secret.is_empty()
+        && prev_secret != sealed_secret
+    {
+        vault::delete_secret(&prev_secret, &prev_binding);
+    }
     Ok(summary)
 }
 
 pub fn delete_host(data_dir: &Path, id: &str) -> Result<bool, String> {
     let mut hosts = load_hosts(data_dir)?;
-    let before = hosts.len();
-    hosts.retain(|h| h.id != id);
-    if hosts.len() == before {
+    let removed = hosts.iter().find(|h| h.id == id).cloned();
+    let Some(removed) = removed else {
         return Ok(false);
-    }
+    };
+    hosts.retain(|h| h.id != id);
     save_hosts_atomic(data_dir, &hosts)?;
+    if !removed.sealed_secret.is_empty() {
+        let old_binding = binding_key(&removed.id, &removed.host, removed.port, &removed.username, &removed.auth_method);
+        vault::delete_secret(&removed.sealed_secret, &old_binding);
+    }
     Ok(true)
 }
 
@@ -274,7 +298,7 @@ pub fn resolve_host(
         return Err("NEEDS_CREDENTIAL".to_string());
     }
     let payload = vault::dpapi_unprotect(&h.sealed_secret, &binding)
-        .map_err(|_| "DPAPI 解密失败，请重新保存凭据".to_string())?;
+        .map_err(|_| "凭据解密失败，请重新保存凭据".to_string())?;
     let (secret, key_bytes) = vault::unpack_secret(&payload)?;
     let pem = if key_bytes.is_empty() {
         None

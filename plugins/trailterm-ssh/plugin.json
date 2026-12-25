@@ -2,9 +2,11 @@
   "id": "trailterm-ssh",
   "name": "TrailTerm Lite SSH",
   "version": "0.1.1",
-  "description": "Ultra-lightweight SSH terminal & SFTP file manager (Xshell + Xftp style) with DPAPI vault, strict TOFU host key verification, and SFTP read-only guard.",
+  "description": "Ultra-lightweight SSH terminal & SFTP file manager (Xshell + Xftp style) with OS-native credential vault (DPAPI / Keychain / Secret Service), strict TOFU host key verification, and SFTP read-only guard.",
   "entry": {
-    "windows": "trailterm-ssh.exe"
+    "windows": "trailterm-ssh.exe",
+    "macos": "trailterm-ssh",
+    "linux": "trailterm-ssh"
   },
   "entryArgs": [],
   "mount": "terminal_context_menu",

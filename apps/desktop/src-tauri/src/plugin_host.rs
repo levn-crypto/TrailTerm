@@ -18,7 +18,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_REGISTRY_URL: &str = "";
+const DEFAULT_REGISTRY_URL: &str =
+    "https://github.com/levn-crypto/TrailTerm/releases/download/plugins-v0.1.0/plugins-registry.json";
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ZIP_FILES: usize = 256;
 const HANDSHAKE_TIMEOUT_SECS: u64 = 8;
@@ -683,9 +684,18 @@ pub fn build_sanitized_env(
         }
     }
     #[cfg(target_os = "linux")]
-    if manifest.id == "trailterm-db" {
-        // Only the DB plugin needs the desktop session's Secret Service.
-        for key in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
+    if matches!(
+        manifest.id.as_str(),
+        "trailterm-db" | "trailterm-ssh" | "trailterm-jumpserver"
+    ) {
+        // Only official plugins need desktop session keyring/clipboard/dialog env vars.
+        for key in [
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+        ] {
             if let Ok(value) = std::env::var(key) {
                 env.push((key.into(), value));
             }
@@ -992,7 +1002,60 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
         Ok(if chosen.is_empty() { None } else { Some(chosen) })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose file with prompt "Select TrailTerm Plugin (.zip)" of type {"zip", "public.zip-archive"})"#,
+            ])
+            .output()
+            .map_err(|e| format!("打开文件选择框失败: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("-128") {
+                return Ok(None);
+            }
+            return Err(format!("打开文件选择框失败: {}", stderr.trim()));
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(if chosen.is_empty() { None } else { Some(chosen) })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let zenity = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select TrailTerm Plugin (.zip)",
+                "--file-filter=TrailTerm Plugin (*.zip) | *.zip",
+            ])
+            .output();
+        let out = match zenity {
+            Ok(res) => res,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Command::new("kdialog")
+                .args(["--getopenfilename", ".", "*.zip"])
+                .output()
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        "未找到系统文件选择框（请安装 zenity 或 kdialog，或通过插件市场 URL 安装）"
+                            .to_string()
+                    } else {
+                        format!("打开文件选择框失败: {e}")
+                    }
+                })?,
+            Err(err) => return Err(format!("打开文件选择框失败: {err}")),
+        };
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("打开文件选择框失败: {stderr}"));
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(if chosen.is_empty() { None } else { Some(chosen) })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Ok(None)
     }
@@ -1086,10 +1149,18 @@ pub fn fetch_plugin_registry_cmd(
 }
 
 fn resolve_registry_url(registry_url: Option<String>, saved: Option<String>) -> Result<String, String> {
+    resolve_registry_url_with_default(registry_url, saved, DEFAULT_REGISTRY_URL)
+}
+
+fn resolve_registry_url_with_default(
+    registry_url: Option<String>,
+    saved: Option<String>,
+    default_url: &str,
+) -> Result<String, String> {
     let url = registry_url
         .filter(|u| !u.trim().is_empty())
         .or(saved)
-        .unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
+        .unwrap_or_else(|| default_url.to_string());
     if url.trim().is_empty() {
         return Err("registry_unconfigured".into());
     }
@@ -1192,7 +1263,12 @@ mod tests {
 
     #[test]
     fn registry_requires_a_source_and_preserves_saved_urls() {
-        assert_eq!(resolve_registry_url(None, None).unwrap_err(), "registry_unconfigured");
+        assert_eq!(
+            resolve_registry_url_with_default(None, None, "").unwrap_err(),
+            "registry_unconfigured"
+        );
+        assert!(DEFAULT_REGISTRY_URL.starts_with("https://"));
+        assert_eq!(resolve_registry_url(None, None).unwrap(), DEFAULT_REGISTRY_URL);
         let saved = "https://example.invalid/index.json";
         assert_eq!(resolve_registry_url(Some(" ".into()), Some(saved.into())).unwrap(), saved);
     }

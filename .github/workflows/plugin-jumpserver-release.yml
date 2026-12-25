@@ -19,6 +19,14 @@ jobs:
             asset: trailterm-jumpserver-windows-x64.zip
             bin: plugins/trailterm-jumpserver/target/release/trailterm-jumpserver.exe
             is_win: true
+          - os: macos-15
+            asset: trailterm-jumpserver-macos-arm64.zip
+            bin: plugins/trailterm-jumpserver/target/release/trailterm-jumpserver
+            is_win: false
+          - os: ubuntu-latest
+            asset: trailterm-jumpserver-linux-x64.zip
+            bin: plugins/trailterm-jumpserver/target/release/trailterm-jumpserver
+            is_win: false
 
     steps:
       - name: Check out the selected commit
@@ -33,6 +41,18 @@ jobs:
           rustup default 1.95.0
           rustc --version
           cargo --version
+
+      - name: Install Secret Service build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Set up Python 3.12 (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
 
       - name: Test, clippy, and build trailterm-jumpserver (release, locked)
         shell: bash
@@ -55,6 +75,20 @@ jobs:
           $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha  ${{ matrix.asset }}" | Out-File -Encoding ascii "dist-release/${{ matrix.asset }}.sha256"
           Write-Host "SHA256 (${{ matrix.asset }}): $sha"
+
+      - name: Package zip and compute SHA-256 (Unix)
+        if: ${{ !matrix.is_win }}
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp LICENSE plugins/trailterm-jumpserver/plugin.json "${{ matrix.bin }}" plugins/shared/xterm-LICENSE.txt plugins/shared/addon-fit-LICENSE.txt dist-release/
+          chmod +x "dist-release/$(basename '${{ matrix.bin }}')"
+          (cd dist-release && zip -9 "${{ matrix.asset }}" LICENSE THIRD-PARTY-NOTICES.txt plugin.json "$(basename '${{ matrix.bin }}')" xterm-LICENSE.txt addon-fit-LICENSE.txt)
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist-release && sha256sum "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          else
+            (cd dist-release && shasum -a 256 "${{ matrix.asset }}" | tee "${{ matrix.asset }}.sha256")
+          fi
 
       - name: Check ZIP without creating or uploading a release
         shell: bash

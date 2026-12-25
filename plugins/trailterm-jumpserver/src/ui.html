@@ -106,7 +106,7 @@ dialog h3{margin:0 0 12px;font-size:14px}
   <div id="paneAssets" class="pane active">
     <div id="assetsEmpty" class="empty-state">
       <h3 data-t="JumpServer 堡垒机面板 (HTTPS / WSS)|JumpServer Bastion (HTTPS / WSS)">JumpServer 堡垒机面板 (HTTPS / WSS)</h3>
-      <p data-t="添加 JumpServer 地址与个人 AccessKey（经 Windows DPAPI 加密存盘），全程走 443 端口拉取授权资产并一键直连终端。|Add your JumpServer URL and AccessKey (DPAPI-encrypted). Runs over port 443 HTTPS/WSS with zero port-2222 requirement.">添加 JumpServer 地址与个人 AccessKey（经 Windows DPAPI 加密存盘），全程走 443 端口拉取授权资产并一键直连终端。</p>
+      <p data-t="添加 JumpServer 地址与个人 AccessKey（经系统凭据库加密存盘），全程走 443 端口拉取授权资产并一键直连终端。|Add your JumpServer URL and AccessKey (stored in your OS credential vault). Runs over port 443 HTTPS/WSS with zero port-2222 requirement.">添加 JumpServer 地址与个人 AccessKey（经系统凭据库加密存盘），全程走 443 端口拉取授权资产并一键直连终端。</p>
       <button id="btnEmptyAdd" class="btn primary" data-t="＋ 添加 JumpServer|＋ Add JumpServer">＋ 添加 JumpServer</button>
     </div>
     <div id="assetsLive" style="display:none;flex:1;min-height:0;flex-direction:column">
@@ -159,7 +159,7 @@ dialog h3{margin:0 0 12px;font-size:14px}
     <div class="field"><label data-t="名称|Name">名称</label><input id="fName" class="inp" required maxlength="80" placeholder="例如：生产堡垒机"></div>
     <div class="field"><label data-t="JumpServer 网址|JumpServer URL">JumpServer 网址</label><input id="fUrl" class="inp mono" required spellcheck="false" placeholder="https://access.example.com"></div>
     <div class="field"><label>AccessKey ID</label><input id="fAkId" class="inp mono" required spellcheck="false" placeholder="在 JumpServer 个人设置 → API 密钥 中创建"></div>
-    <div class="field"><label id="akSecLabel">AccessKey Secret（支持粘贴，DPAPI 加密存盘）</label><input id="fAkSec" class="inp mono" type="password" autocomplete="new-password" placeholder="粘贴 AccessKey Secret"></div>
+    <div class="field"><label id="akSecLabel">AccessKey Secret（支持粘贴，系统凭据库加密存盘）</label><input id="fAkSec" class="inp mono" type="password" autocomplete="new-password" placeholder="粘贴 AccessKey Secret"></div>
     <div class="field"><label data-t="组织 ID（可选，一般留空）|Organization ID (optional)">组织 ID（可选，一般留空）</label><input id="fOrg" class="inp mono" spellcheck="false" placeholder="默认留空"></div>
     <div id="keepHint" class="hint" style="display:none;margin-bottom:6px"></div>
     <div class="dlg-acts">

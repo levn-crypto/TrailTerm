@@ -338,8 +338,8 @@
     if (host && host.hasSecret) {
       keepEl.style.display = 'block';
       keepEl.textContent = tr(
-        '已用 Windows DPAPI 加密保存凭据；如不修改主机/用户名且留空，将保留原凭据。',
-        'Credentials are DPAPI-encrypted. Leave blank to keep existing secret.'
+        '已用系统凭据库加密保存；如不修改主机/用户名且留空，将保留原凭据。',
+        'Credentials are stored in your OS credential vault. Leave blank to keep existing secret.'
       );
     } else {
       keepEl.style.display = 'none';

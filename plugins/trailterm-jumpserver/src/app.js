@@ -725,7 +725,7 @@
     const keepEl = $('keepHint');
     if (prof && prof.hasSecret) {
       keepEl.style.display = 'block';
-      keepEl.textContent = tr('Secret 已由 Windows DPAPI 加密存盘；未改地址和 Key ID 时留空将保留原 Secret。', 'Secret is DPAPI-encrypted. Leave blank to keep existing secret.');
+      keepEl.textContent = tr('Secret 已由系统凭据库加密存盘；未改地址和 Key ID 时留空将保留原 Secret。', 'Secret is stored in your OS credential vault. Leave blank to keep existing secret.');
     } else {
       keepEl.style.display = 'none';
     }

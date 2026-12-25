@@ -112,7 +112,7 @@ dialog h3{margin:0 0 12px;font-size:14px}
   <div id="paneSsh" class="pane active">
     <div id="sshEmpty" class="empty-state">
       <h3 data-t="超轻量 SSH 终端 &amp; SFTP|Lite SSH &amp; SFTP">超轻量 SSH 终端 &amp; SFTP</h3>
-      <p data-t="选择或新建服务器后点击「连接」。凭据使用 Windows DPAPI 加密存盘，首次连接强制核验主机指纹。|Pick or add a host to connect. Credentials are DPAPI-encrypted and host keys use strict TOFU.">选择或新建服务器后点击「连接」。凭据使用 Windows DPAPI 加密存盘，首次连接强制核验主机指纹。</p>
+      <p data-t="选择或新建服务器后点击「连接」。凭据经系统凭据库加密存盘，首次连接强制核验主机指纹。|Pick or add a host to connect. Credentials use your OS credential vault and host keys use strict TOFU.">选择或新建服务器后点击「连接」。凭据经系统凭据库加密存盘，首次连接强制核验主机指纹。</p>
       <button id="btnEmptyAdd" class="btn primary" data-t="＋ 新建主机|＋ New Host">＋ 新建主机</button>
     </div>
     <div id="sshLive" style="display:none;flex:1;min-height:0;flex-direction:column">

@@ -199,7 +199,11 @@ class RegistryTests(unittest.TestCase):
             "trailterm-db-macos-arm64.zip",
             "trailterm-db-linux-x64.zip",
             "trailterm-ssh-windows-x64.zip",
+            "trailterm-ssh-macos-arm64.zip",
+            "trailterm-ssh-linux-x64.zip",
             "trailterm-jumpserver-windows-x64.zip",
+            "trailterm-jumpserver-macos-arm64.zip",
+            "trailterm-jumpserver-linux-x64.zip",
         ]
         return {name: self._write_pkg(assets_dir, name, name.encode("ascii")) for name in names}
 
@@ -211,9 +215,8 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(doc["version"], 1)
             by_id = {item["id"]: item for item in doc["plugins"]}
             self.assertEqual(sorted(by_id), sorted(registry.OFFICIAL_PLUGINS))
-            self.assertEqual(sorted(by_id["trailterm-db"]["packages"]), ["linux", "macos", "windows"])
-            self.assertEqual(sorted(by_id["trailterm-ssh"]["packages"]), ["windows"])
-            self.assertEqual(sorted(by_id["trailterm-jumpserver"]["packages"]), ["windows"])
+            for plugin_id in registry.OFFICIAL_PLUGINS:
+                self.assertEqual(sorted(by_id[plugin_id]["packages"]), ["linux", "macos", "windows"])
             self.assertEqual(by_id["trailterm-db"]["workspaceAccess"], "none")
             self.assertEqual(
                 by_id["trailterm-db"]["packages"]["windows"],
@@ -245,6 +248,6 @@ class RegistryTests(unittest.TestCase):
 
             Path(assets_dir, "trailterm-db-linux-arm64.zip").unlink()
             Path(assets_dir, "trailterm-db-linux-arm64.zip.sha256").unlink()
-            self._write_pkg(assets_dir, "trailterm-ssh-linux-x64.zip", b"ssh-linux")
+            self._write_pkg(assets_dir, "trailterm-ssh-freebsd-x64.zip", b"ssh-freebsd")
             with self.assertRaisesRegex(ValueError, "Unsupported platform"):
                 registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
