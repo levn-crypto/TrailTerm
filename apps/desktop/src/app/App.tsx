@@ -1,6 +1,15 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
+import {
+  checkAppUpdate,
+  installAppUpdate,
+  loadAutoCheckUpdates,
+  saveAutoCheckUpdates,
+  type UpdateCheckDto,
+  type UpdateProgressDto,
+} from "../bridge/updater";
 import {
   deleteWorkspacePath,
   getActiveWorkspace,
@@ -154,6 +163,14 @@ export function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(() => loadAutoCheckUpdates());
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckDto | null>(null);
+  const [updateChecked, setUpdateChecked] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
+  const [updateError, setUpdateError] = useState("");
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [toolsModal, setToolsModal] = useState<"tests" | "context" | null>(null);
 
@@ -556,10 +573,70 @@ export function App() {
   useEffect(() => {
     void (async () => {
       const [info, ws] = await Promise.all([getAppInfo(), getActiveWorkspace()]);
+      if (info.version) setAppVersion(info.version);
       setWorkspace(ws);
       await hydrateWorkspace(ws.workspaceId, Boolean(info.deferStartupGraph));
     })();
   }, []);
+
+  async function runUpdateCheck(silent = false) {
+    if (runtimeMode !== "tauri-core" || checkingUpdate) return;
+    setCheckingUpdate(true);
+    if (!silent) setUpdateError("");
+    try {
+      const res = await checkAppUpdate();
+      setUpdateInfo(res);
+      setAppVersion(res.currentVersion);
+      setUpdateChecked(true);
+    } catch (err) {
+      if (!silent) setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function runUpdateInstall() {
+    if (runtimeMode !== "tauri-core" || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError("");
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: null });
+    try {
+      await installAppUpdate();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  }
+
+  function handleToggleAutoCheckUpdates(enabled: boolean) {
+    setAutoCheckUpdates(enabled);
+    saveAutoCheckUpdates(enabled);
+  }
+
+  useEffect(() => {
+    if (runtimeMode !== "tauri-core") return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<UpdateProgressDto>("app-update-progress", (ev) => {
+      if (active) setUpdateProgress(ev.payload);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [runtimeMode]);
+
+  useEffect(() => {
+    if (runtimeMode !== "tauri-core" || !autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [runtimeMode, autoCheckUpdates]);
 
   useEffect(() => {
     if (!uiStateHydrated.current || !workspace) return;
@@ -1835,6 +1912,18 @@ export function App() {
           )}
         </div>
 
+        {runtimeMode === "tauri-core" && updateInfo?.available && updateInfo.version && (
+          <button
+            type="button"
+            className="ae-hud-chip"
+            style={{ color: "var(--green)", borderColor: "var(--green)" }}
+            title={t("update.topbarTip", { version: updateInfo.version })}
+            onClick={(e) => { e.stopPropagation(); setMcpOpen(false); setSettingsOpen(true); }}
+          >
+            ↑ v{updateInfo.version}
+          </button>
+        )}
+
         <div style={{ position: "relative" }}>
           <button
             className={`ae-icon-btn ${settingsOpen ? "active" : ""}`}
@@ -1854,6 +1943,17 @@ export function App() {
                 onClose={() => setSettingsOpen(false)}
                 onResetPanelWidths={resetPanelWidths}
                 onOpenPlugins={runtimeMode === "tauri-core" ? () => setPluginsOpen(true) : undefined}
+                appVersion={appVersion}
+                updateInfo={updateInfo}
+                updateChecked={updateChecked}
+                checkingUpdate={checkingUpdate}
+                installingUpdate={installingUpdate}
+                updateProgress={updateProgress}
+                updateError={updateError}
+                autoCheckUpdates={autoCheckUpdates}
+                onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
+                onCheckUpdate={runtimeMode === "tauri-core" ? () => void runUpdateCheck(false) : undefined}
+                onInstallUpdate={runtimeMode === "tauri-core" ? () => void runUpdateInstall() : undefined}
               />
             </Suspense>
           )}

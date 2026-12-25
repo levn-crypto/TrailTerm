@@ -102,7 +102,12 @@ try {
         throw "Local Tauri CLI not found at $TauriBin"
     }
     Invoke-Step "Tauri bundle Windows (NSIS + MSI, locked/offline)" {
-        & $TauriBin build --config src-tauri/tauri.bundle.conf.json --bundles nsis,msi -- --locked --offline
+        $tauriArgs = @("build", "--config", "src-tauri/tauri.bundle.conf.json", "--bundles", "nsis,msi")
+        if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            $tauriArgs += @("--config", '{"bundle":{"createUpdaterArtifacts":true}}')
+        }
+        $tauriArgs += @("--", "--locked", "--offline")
+        & $TauriBin @tauriArgs
     }
 } finally {
     Pop-Location
@@ -141,7 +146,11 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot "reports\desktop-licenses\MPL-SOURCE
 $Artifacts = @($DesktopExe, $ProxyExe, $LicenseFile, $NoticeFile, $SourceFile)
 $SbomFile = Join-Path $ReportDir "sbom.cdx.json"
 if (Test-Path $SbomFile) { $Artifacts += $SbomFile }
-if ($NsisExe) { $Artifacts += $NsisExe.FullName }
+if ($NsisExe) {
+    $Artifacts += $NsisExe.FullName
+    $NsisSig = "$($NsisExe.FullName).sig"
+    if (Test-Path -LiteralPath $NsisSig) { $Artifacts += $NsisSig }
+}
 if ($MsiPkg) { $Artifacts += $MsiPkg.FullName }
 
 $ChecksumLines = @()

@@ -25,6 +25,7 @@ mod test_runner;
 mod ui_state;
 #[cfg(unix)]
 mod unix_cli;
+mod updater;
 mod watcher;
 mod workspace_ops;
 mod worktree_smoke;
@@ -348,6 +349,7 @@ fn main() -> ExitCode {
     let last_bounds_on_event = last_normal_bounds.clone();
     let bounds_saved_on_event = bounds_saved.clone();
     let run_res = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .on_window_event(move |window, event| {
             if window.label() == "main" {
@@ -626,6 +628,8 @@ fn main() -> ExitCode {
             plugin_host::launch_plugin_pane_cmd,
             plugin_host::close_plugin_pane_cmd,
             plugin_host::open_plugins_dir_cmd,
+            updater::check_app_update_cmd,
+            updater::install_app_update_cmd,
         ])
         .run(tauri::generate_context!());
     pty_handle.kill_all();

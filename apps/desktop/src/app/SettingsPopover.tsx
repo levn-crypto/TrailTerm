@@ -10,6 +10,11 @@ import {
   type CliProviderChoice,
   type RegisteredAgentDto,
 } from "../bridge/searchGit";
+import {
+  formatUpdateBytes,
+  type UpdateCheckDto,
+  type UpdateProgressDto,
+} from "../bridge/updater";
 import { useI18n } from "../i18n";
 import {
   loadTerminalThemeKind,
@@ -22,6 +27,17 @@ export function SettingsPopover(props: {
   onClose: () => void;
   onResetPanelWidths?: () => void;
   onOpenPlugins?: () => void;
+  appVersion?: string;
+  updateInfo?: UpdateCheckDto | null;
+  updateChecked?: boolean;
+  checkingUpdate?: boolean;
+  installingUpdate?: boolean;
+  updateProgress?: UpdateProgressDto | null;
+  updateError?: string;
+  autoCheckUpdates?: boolean;
+  onToggleAutoCheckUpdates?: (enabled: boolean) => void;
+  onCheckUpdate?: () => void;
+  onInstallUpdate?: () => void;
   aiOnly?: boolean;
 }) {
   const { locale, setLocale, t } = useI18n();
@@ -361,6 +377,75 @@ export function SettingsPopover(props: {
             <button type="button" className="ae-btn" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => { props.onClose(); props.onOpenPlugins?.(); }}>
               {t("settings.pluginsBtn")}
             </button>
+          </div>
+        )}
+
+        {!props.aiOnly && props.onCheckUpdate && (
+          <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+            <div className="ae-settings-row">
+              <span className="ae-settings-label">{t("update.section")}</span>
+              {props.appVersion && (
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-2)" }}>
+                  {t("update.currentVersion", { version: props.appVersion })}
+                </span>
+              )}
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--ink-1)", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={props.autoCheckUpdates ?? true}
+                onChange={(e) => props.onToggleAutoCheckUpdates?.(e.target.checked)}
+              />
+              <span>{t("update.autoCheck")}</span>
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="ae-btn"
+                style={{ padding: "3px 9px", fontSize: 11 }}
+                disabled={props.checkingUpdate || props.installingUpdate}
+                onClick={() => props.onCheckUpdate?.()}
+              >
+                {props.checkingUpdate ? t("update.checking") : t("update.checkBtn")}
+              </button>
+              {props.updateInfo?.available && props.updateInfo.version && props.onInstallUpdate && (
+                <button
+                  type="button"
+                  className="ae-btn primary"
+                  style={{ padding: "3px 10px", fontSize: 11 }}
+                  disabled={props.installingUpdate}
+                  onClick={() => props.onInstallUpdate?.()}
+                >
+                  {t("update.installRestart")}
+                </button>
+              )}
+            </div>
+            {props.installingUpdate && (
+              <div role="status" style={{ fontSize: 11, color: "var(--blue)" }}>
+                {props.updateProgress?.stage === "installing"
+                  ? t("update.installing")
+                  : t("update.downloading", {
+                    progress: props.updateProgress?.total
+                      ? `${formatUpdateBytes(props.updateProgress.downloaded ?? 0)} / ${formatUpdateBytes(props.updateProgress.total)}`
+                      : formatUpdateBytes(props.updateProgress?.downloaded ?? 0),
+                  })}
+              </div>
+            )}
+            {!props.installingUpdate && props.updateInfo?.available && props.updateInfo.version && (
+              <div role="status" style={{ fontSize: 11, color: "var(--green)" }}>
+                {t("update.available", { version: props.updateInfo.version })}
+              </div>
+            )}
+            {!props.installingUpdate && !props.updateInfo?.available && props.updateChecked && !props.updateError && (
+              <div role="status" style={{ fontSize: 11, color: "var(--ink-2)" }}>
+                {t("update.upToDate")}
+              </div>
+            )}
+            {props.updateError && (
+              <div role="alert" style={{ fontSize: 11, color: "var(--rose)" }}>
+                {t("update.failed", { error: props.updateError })}
+              </div>
+            )}
           </div>
         )}
 

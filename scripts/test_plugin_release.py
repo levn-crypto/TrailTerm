@@ -8,6 +8,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import build_plugin_registry as registry
+import build_updater_manifest as updater_manifest
 import plugin_release as release
 
 
@@ -251,3 +252,39 @@ class RegistryTests(unittest.TestCase):
             self._write_pkg(assets_dir, "trailterm-ssh-freebsd-x64.zip", b"ssh-freebsd")
             with self.assertRaisesRegex(ValueError, "Unsupported platform"):
                 registry.build_registry(assets_dir, "levn-crypto/TrailTerm", "plugins-v0.1.0")
+
+
+class UpdaterManifestTests(unittest.TestCase):
+    def test_build_manifest_collects_signed_platforms_and_rejects_empty_sig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "No signed updater artifacts"):
+                updater_manifest.build_manifest(assets_dir, "levn-crypto/TrailTerm", "v0.1.1", "0.1.1", "notes")
+
+            for name in ("TrailTerm_0.1.1_x64-setup.exe", "TrailTerm.app.tar.gz", "TrailTerm_0.1.1_amd64.AppImage"):
+                Path(assets_dir, name).write_bytes(b"bundle")
+                Path(assets_dir, f"{name}.sig").write_text(f"sig-for-{name}\n", encoding="utf-8")
+
+            doc = updater_manifest.build_manifest(
+                assets_dir,
+                "levn-crypto/TrailTerm",
+                "v0.1.1",
+                "0.1.1",
+                "Release notes",
+                pub_date="2026-12-25T00:00:00Z",
+            )
+            self.assertEqual(doc["version"], "0.1.1")
+            self.assertEqual(doc["pub_date"], "2026-12-25T00:00:00Z")
+            self.assertEqual(
+                sorted(doc["platforms"]),
+                ["darwin-aarch64", "linux-x86_64", "windows-x86_64"],
+            )
+            self.assertEqual(
+                doc["platforms"]["windows-x86_64"]["url"],
+                "https://github.com/levn-crypto/TrailTerm/releases/download/v0.1.1/TrailTerm_0.1.1_x64-setup.exe",
+            )
+            self.assertEqual(doc["platforms"]["darwin-aarch64"]["signature"], "sig-for-TrailTerm.app.tar.gz")
+
+            Path(assets_dir, "TrailTerm_0.1.1_x64-setup.exe.sig").write_text("   \n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Empty signature"):
+                updater_manifest.build_manifest(assets_dir, "levn-crypto/TrailTerm", "v0.1.1", "0.1.1", "notes")

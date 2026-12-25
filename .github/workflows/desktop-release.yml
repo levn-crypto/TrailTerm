@@ -139,6 +139,9 @@ jobs:
 
       - name: Build, verify, bundle, and smoke-test Windows x64 release
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version "${{ needs.resolve-version.outputs.version }}"
 
@@ -154,6 +157,9 @@ jobs:
           if (-not $nsis) { throw "Missing NSIS installer under target/release/bundle/nsis" }
           if (-not $msi) { throw "Missing MSI installer under target/release/bundle/msi" }
           Copy-Item -LiteralPath $nsis.FullName -Destination "$stage/$($nsis.Name)" -Force
+          if (Test-Path -LiteralPath "$($nsis.FullName).sig") {
+            Copy-Item -LiteralPath "$($nsis.FullName).sig" -Destination "$stage/$($nsis.Name).sig" -Force
+          }
           Copy-Item -LiteralPath $msi.FullName -Destination "$stage/$($msi.Name)" -Force
           Copy-Item -LiteralPath "$reportDir/release-manifest.json" -Destination "$stage/release-manifest-windows-x64.json" -Force
           Copy-Item -LiteralPath "$reportDir/THIRD-PARTY-NOTICES.txt" -Destination "$stage/THIRD-PARTY-NOTICES-windows-x64.txt" -Force
@@ -223,8 +229,14 @@ jobs:
       - name: Build, verify, bundle, and smoke-test macOS ARM64 release
         env:
           AE_SMOKE_PYTHON: /tmp/tt-smoke-venv/bin/python
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          bash scripts/release-unix.sh --version "${{ needs.resolve-version.outputs.version }}" --bundles dmg
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            bash scripts/release-unix.sh --version "${{ needs.resolve-version.outputs.version }}" --bundles app,dmg
+          else
+            bash scripts/release-unix.sh --version "${{ needs.resolve-version.outputs.version }}" --bundles dmg
+          fi
 
       - name: Stage macOS ARM64 release artifacts
         run: |
@@ -235,6 +247,11 @@ jobs:
           DMG="$(find target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' | sort | tail -n 1)"
           test -n "$DMG"
           cp -f "$DMG" "$STAGE/"
+          APP_TAR="$(find target/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' 2>/dev/null | sort | tail -n 1 || true)"
+          if [[ -n "$APP_TAR" ]]; then
+            cp -f "$APP_TAR" "$STAGE/"
+            [[ -f "${APP_TAR}.sig" ]] && cp -f "${APP_TAR}.sig" "$STAGE/"
+          fi
           cp -f "$REPORT_DIR/release-manifest-macos-arm64.json" "$STAGE/"
           cp -f "$REPORT_DIR/THIRD-PARTY-NOTICES-macos-arm64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/MPL-SOURCES-macos-arm64.zip" "$STAGE/"
@@ -316,6 +333,8 @@ jobs:
       - name: Build, verify, bundle, and smoke-test Linux x64 release
         env:
           AE_SMOKE_PYTHON: /tmp/tt-smoke-venv/bin/python
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           bash scripts/release-unix.sh --version "${{ needs.resolve-version.outputs.version }}" --bundles deb,appimage
 
@@ -331,6 +350,7 @@ jobs:
           test -n "$APPIMAGE"
           cp -f "$DEB" "$STAGE/"
           cp -f "$APPIMAGE" "$STAGE/"
+          [[ -f "${APPIMAGE}.sig" ]] && cp -f "${APPIMAGE}.sig" "$STAGE/"
           cp -f "$REPORT_DIR/release-manifest-linux-x64.json" "$STAGE/"
           cp -f "$REPORT_DIR/THIRD-PARTY-NOTICES-linux-x64.txt" "$STAGE/"
           cp -f "$REPORT_DIR/MPL-SOURCES-linux-x64.zip" "$STAGE/"
@@ -355,12 +375,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
       - name: Download platform release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: downloaded
 
-      - name: Deduplicate release assets and generate SHA256SUMS.txt
+      - name: Deduplicate release assets, build latest.json, and generate SHA256SUMS.txt
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           mkdir -p release-assets
           cmp -s downloaded/release-windows-x64/sbom.cdx.json downloaded/release-macos-arm64/sbom.cdx.json
@@ -379,6 +408,16 @@ jobs:
               fi
             done
           done
+          if compgen -G "release-assets/*.sig" >/dev/null; then
+            python3 -B scripts/build_updater_manifest.py \
+              --assets-dir release-assets \
+              --repo "$GH_REPO" \
+              --tag "$TAG" \
+              --version "$VERSION" \
+              --notes "TrailTerm ${TAG} (Ed25519-signed updater release)." \
+              --output release-assets/latest.json
+            cat release-assets/latest.json
+          fi
           (cd release-assets && LC_ALL=C sha256sum *) > SHA256SUMS.txt
           mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum -c SHA256SUMS.txt)

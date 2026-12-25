@@ -73,7 +73,11 @@ case "$TARGET_TRIPLE" in
 esac
 
 if [[ -z "$BUNDLES" ]]; then
-  BUNDLES="$DEFAULT_BUNDLES"
+  if [[ "$OS_KIND" == "macos" && -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+    BUNDLES="app,dmg"
+  else
+    BUNDLES="$DEFAULT_BUNDLES"
+  fi
 fi
 
 sha256_file() {
@@ -132,10 +136,14 @@ pushd "$DESKTOP_DIR" >/dev/null
 TAURI_BIN="$DESKTOP_DIR/node_modules/.bin/tauri"
 [[ -x "$TAURI_BIN" ]] || { echo "Local Tauri CLI not found at $TAURI_BIN" >&2; exit 1; }
 echo "=== Tauri bundle ${PLATFORM_LABEL} (${BUNDLES}, locked/offline) ==="
+TAURI_EXTRA_CONFIG=()
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  TAURI_EXTRA_CONFIG=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+fi
 if [[ "$OS_KIND" == "linux" ]]; then
-  NO_STRIP=true "$TAURI_BIN" build --config src-tauri/tauri.bundle.conf.json --bundles "$BUNDLES" -- --locked --offline
+  NO_STRIP=true "$TAURI_BIN" build --config src-tauri/tauri.bundle.conf.json --bundles "$BUNDLES" "${TAURI_EXTRA_CONFIG[@]}" -- --locked --offline
 else
-  "$TAURI_BIN" build --config src-tauri/tauri.bundle.conf.json --bundles "$BUNDLES" -- --locked --offline
+  "$TAURI_BIN" build --config src-tauri/tauri.bundle.conf.json --bundles "$BUNDLES" "${TAURI_EXTRA_CONFIG[@]}" -- --locked --offline
 fi
 popd >/dev/null
 
@@ -200,6 +208,13 @@ find_latest() {
 IFS=',' read -r -a BUNDLE_LIST <<< "$BUNDLES"
 for b in "${BUNDLE_LIST[@]}"; do
   case "$b" in
+    app)
+      PKG="$(find_latest "$RELEASE_DIR/bundle/macos" "*.app.tar.gz")"
+      if [[ -n "$PKG" ]]; then
+        ARTIFACTS+=("$PKG")
+        [[ -f "${PKG}.sig" ]] && ARTIFACTS+=("${PKG}.sig")
+      fi
+      ;;
     dmg)
       PKG="$(find_latest "$RELEASE_DIR/bundle/dmg" "*.dmg")"
       [[ -n "$PKG" ]] || { echo "Missing .dmg bundle under $RELEASE_DIR/bundle/dmg" >&2; exit 1; }
@@ -214,6 +229,7 @@ for b in "${BUNDLE_LIST[@]}"; do
       PKG="$(find_latest "$RELEASE_DIR/bundle/appimage" "*.AppImage")"
       [[ -n "$PKG" ]] || { echo "Missing .AppImage bundle under $RELEASE_DIR/bundle/appimage" >&2; exit 1; }
       ARTIFACTS+=("$PKG")
+      [[ -f "${PKG}.sig" ]] && ARTIFACTS+=("${PKG}.sig")
       ;;
   esac
 done
