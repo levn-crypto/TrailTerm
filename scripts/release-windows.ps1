@@ -1,7 +1,7 @@
 # Reproducible offline Windows x64 Release + NSIS/MSI bundler (DEV-25).
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.1",
     [switch]$SkipChecks,
     [switch]$SkipSmoke
 )

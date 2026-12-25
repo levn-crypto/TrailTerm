@@ -9,7 +9,7 @@
 
 在终端里使用你熟悉的 CLI，随时核对 Git 改动，把未完成的任务交给下一次会话。需要查看表结构或远程日志时，可以在终端旁打开数据库或 SSH 面板。
 
-**Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.1.0 · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64（未签名 CI 预览构建）· v0.1.1 · [MIT](LICENSE)**
 
 前往 [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) 查看 **Windows x64** NSIS/MSI、**macOS ARM64** `.dmg` 和 **Linux x64** `.deb` / `.AppImage` 安装包。下载后请对照 `SHA256SUMS.txt` 校验。如果暂时没有对应的安装包，可按[源码构建说明](#从源码构建)准备环境，再运行 `npm --prefix apps/desktop run bundle:windows` 或 `npm --prefix apps/desktop run bundle:unix`。
 

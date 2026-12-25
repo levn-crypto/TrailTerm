@@ -5,7 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 
-const [repoRootArg, outDirArg, versionArg = "0.1.0"] = process.argv.slice(2);
+const [repoRootArg, outDirArg, versionArg = "0.1.1"] = process.argv.slice(2);
 if (!repoRootArg || !outDirArg) {
   console.error("Usage: node scripts/generate-sbom.mjs <repoRoot> <outDir> [version]");
   process.exit(2);

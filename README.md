@@ -9,7 +9,7 @@
 
 Run your own CLI, check what changed in Git, and leave a handoff for the next session. Open a database or SSH panel beside the terminal when you need context from a running system.
 
-**Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.1.0 · [MIT](LICENSE)**
+**Windows x64 · macOS ARM64 & Linux x64 (unsigned CI previews) · v0.1.1 · [MIT](LICENSE)**
 
 Check [GitHub Releases](https://github.com/levn-crypto/TrailTerm/releases) for **Windows x64** NSIS/MSI, **macOS ARM64** `.dmg` and **Linux x64** `.deb` / `.AppImage` installers. Verify downloads against `SHA256SUMS.txt`. If an installer is unavailable, [build from source](#build-from-source) and run `npm --prefix apps/desktop run bundle:windows` or `npm --prefix apps/desktop run bundle:unix`.
 
